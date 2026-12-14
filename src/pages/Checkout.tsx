@@ -1,0 +1,187 @@
+/**
+ * Checkout page — customer info, delivery address, payment method.
+ */
+import { useState } from 'react'
+import { useNavigate, Link } from 'react-router-dom'
+import { useCart } from '@/contexts/CartContext'
+import { Truck, RefreshCw, ShieldCheck, Phone, MapPin } from 'lucide-react'
+
+type PaymentMethod = 'UPI' | 'COD' | 'ONLINE'
+
+export default function Checkout() {
+  const navigate = useNavigate()
+  const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
+  const discount = Math.round(subtotal * 0.1)
+  const delivery = 99
+  const total = subtotal - discount + delivery
+
+  const [checkoutForm, setCheckoutForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    address: '',
+    city: '',
+    pinCode: ''
+  })
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI')
+
+  if (cart.length === 0) {
+    navigate('/shop')
+    return null
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await placeOrder({
+      customerName: checkoutForm.fullName,
+      phone: checkoutForm.phone,
+      email: checkoutForm.email,
+      address: checkoutForm.address,
+      city: checkoutForm.city,
+      pinCode: checkoutForm.pinCode,
+      paymentMethod,
+      items: cart.map((c) => ({
+        productId: c.product.id,
+        name: c.product.name,
+        size: c.size,
+        qty: c.qty,
+        price: c.product.price
+      })),
+      subtotal,
+      discount,
+      delivery,
+      total,
+      coupon: 'FIRST10'
+    })
+  }
+
+  return (
+    <section className="max-w-[1100px] mx-auto px-4 md:px-6 py-6">
+      <div className="text-center mb-6">
+        <div className="text-[11px] tracking-[0.2em] text-[#A1A1A1]">STEP 2 OF 2</div>
+        <h1 className="bebas text-[32px] tracking-wide">CHECKOUT</h1>
+      </div>
+
+      <form onSubmit={handleSubmit} className="grid lg:grid-cols-[1fr_360px] gap-6">
+        <div className="space-y-4">
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-sm font-semibold tracking-wide mb-4">1. CUSTOMER INFORMATION</h3>
+            <div className="grid md:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">Full Name</label>
+                <input
+                  value={checkoutForm.fullName}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, fullName: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">Mobile Number</label>
+                <input
+                  value={checkoutForm.phone}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, phone: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">Email Address</label>
+                <input
+                  value={checkoutForm.email}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, email: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-sm font-semibold tracking-wide mb-4">2. DELIVERY ADDRESS</h3>
+            <div className="grid md:grid-cols-2 gap-3">
+              <div className="md:col-span-2">
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">Street Address</label>
+                <input
+                  value={checkoutForm.address}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, address: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">Town / City</label>
+                <input
+                  value={checkoutForm.city}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, city: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">PIN Code</label>
+                <input
+                  value={checkoutForm.pinCode}
+                  onChange={(e) => setCheckoutForm({ ...checkoutForm, pinCode: e.target.value })}
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-sm font-semibold tracking-wide mb-4">3. PAYMENT METHOD</h3>
+            <div className="space-y-3">
+              {[
+                { value: 'UPI', label: 'UPI / PhonePe / GPay', icon: <Phone className="w-4 h-4" /> },
+                { value: 'COD', label: 'Cash on Delivery', icon: <MapPin className="w-4 h-4" /> },
+                { value: 'ONLINE', label: 'Credit / Debit Card', icon: <ShieldCheck className="w-4 h-4" /> }
+              ].map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setPaymentMethod(opt.value as PaymentMethod)}
+                  className={`w-full flex items-center gap-3 px-4 py-3 border rounded text-left transition-colors ${paymentMethod === opt.value ? 'bg-[#C6A66B] text-black border-[#C6A66B]' : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/20'}`}
+                >
+                  {opt.icon}
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={orderSubmitting}
+            className="w-full bg-[#C6A66B] text-black py-4 text-sm font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+          >
+            {orderSubmitting ? 'Placing Order...' : 'PLACE ORDER — ₹' + total.toLocaleString()}
+          </button>
+          {orderError && (
+            <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">{orderError}</div>
+          )}
+        </div>
+
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 h-fit sticky top-[70px]">
+          <h3 className="text-sm font-semibold tracking-wide mb-4">ORDER SUMMARY</h3>
+          <div className="space-y-2 text-sm mb-6">
+            <div className="flex justify-between text-[#A1A1A1]"><span>Subtotal</span><span>₹{subtotal.toLocaleString()}</span></div>
+            <div className="flex justify-between text-emerald-400"><span>Discount (FIRST10)</span><span>-₹{discount.toLocaleString()}</span></div>
+            <div className="flex justify-between text-[#A1A1A1]"><span>Delivery</span><span>₹{delivery.toLocaleString()}</span></div>
+            <div className="flex justify-between font-bold border-t border-[#1C1C1C] pt-3 mt-3"><span>Total ({paymentMethod})</span><span>₹{total.toLocaleString()}</span></div>
+          </div>
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
+              <Truck className="w-5 h-5 mx-auto text-[#C6A66B]" />
+              <div className="text-[11px] mt-1">Free Shipping</div>
+            </div>
+            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
+              <RefreshCw className="w-5 h-5 mx-auto text-[#C6A66B]" />
+              <div className="text-[11px] mt-1">7-Day Return</div>
+            </div>
+            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
+              <ShieldCheck className="w-5 h-5 mx-auto text-[#C6A66B]" />
+              <div className="text-[11px] mt-1">Secure Pay</div>
+            </div>
+          </div>
+          <Link to="/cart" className="mt-4 block border border-[#292929] text-center text-xs px-4 py-2 hover:bg-white hover:text-black">Back to Cart</Link>
+        </div>
+      </form>
+    </section>
+  )
+}

@@ -1,3 +1,56 @@
+/**
+ * First Look Menswear — API client
+ *
+ * Talks to the Vercel serverless functions in /api. Falls back gracefully
+ * when running standalone `vite dev` without the serverless API (404 -> mock).
+ */
+
+async function request(
+  input: RequestInfo | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  const res = await fetch(input, {
+    ...init,
+    signal: controller.signal,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init.headers || {})
+    }
+  })
+  clearTimeout(timeout)
+  return res
+}
+
+export interface Product {
+  id: string
+  sku: string
+  name: string
+  slug: string
+  price: number
+  originalPrice?: number
+  category: string
+  image: string
+  images: string[]
+  color: string
+  stock: number
+  sizes: string[]
+  flags: string[]
+  description: string
+  sold?: number
+  model3dUrl?: string
+  imageUrl?: string
+  isFeatured?: boolean
+}
+
+export interface CartItem {
+  product: Product
+  size: string
+  qty: number
+  color: string
+}
+
 export interface OrderPayload {
   customerName: string
   phone: string
@@ -28,32 +81,85 @@ export interface OrderResponse {
   total: number
 }
 
+export interface AuthUser {
+  id: string
+  email: string
+  role: 'customer' | 'admin'
+  token?: string
+}
+
+let cachedToken: string | null = null
+
+export function setAuthToken(token: string | null): void {
+  cachedToken = token
+  try {
+    if (token) localStorage.setItem('fl_auth_token', token)
+    else localStorage.removeItem('fl_auth_token')
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (cachedToken) return cachedToken
+  try {
+    cachedToken = localStorage.getItem('fl_auth_token')
+  } catch {
+    /* ignore */
+  }
+  return cachedToken
+}
+
+function authHeaders(): HeadersInit {
+  const token = getAuthToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+/* ---------------------------------------------------------------- Auth */
+
+/* Local-dev-only admin fallback (compiled out of production builds).
+   Requires VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD in .env.local;
+   there is intentionally no default credential. */
+function localDevAdminLogin(
+  email: string,
+  password: string
+): { token: string; user: { email: string; role: string } } | null {
+  if (!import.meta.env.DEV) return null
+  const devEmail = import.meta.env.VITE_DEV_ADMIN_EMAIL as string | undefined
+  const devPassword = import.meta.env.VITE_DEV_ADMIN_PASSWORD as string | undefined
+  if (!devEmail || !devPassword) return null
+  if (email.trim().toLowerCase() !== devEmail.trim().toLowerCase() || password !== devPassword) return null
+  return { token: 'local-dev-token', user: { email, role: 'admin' } }
+}
+
 export async function adminLogin(
   email: string,
-  password: string,
+  password: string
 ): Promise<{ token: string; user: { email: string; role: string } }> {
   try {
-    const res = await fetch('/api/auth', {
+    const res = await request('/api/auth', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'admin_login', email, password }),
+      body: JSON.stringify({ action: 'admin_login', email, password })
     })
     if (res.status === 404) {
-      // Fallback when running standalone `vite dev` without serverless API
-      if (email.trim() === 'admin@firstlook.in' && password === 'admin123') {
-        return { token: 'local-dev-token', user: { email, role: 'admin' } }
+      /* Local dev fallback without serverless API */
+      const devAdmin = localDevAdminLogin(email, password)
+      if (devAdmin) {
+        setAuthToken(devAdmin.token)
+        return devAdmin
       }
       throw new Error('Invalid admin email or password')
     }
     const data = await res.json()
-    if (!res.ok) {
-      throw new Error(data.error || 'Authentication failed')
-    }
+    if (!res.ok) throw new Error(data.error || 'Authentication failed')
+    setAuthToken(data.token)
     return data
   } catch (err) {
-    if (err instanceof TypeError) {
-      if (email.trim() === 'admin@firstlook.in' && password === 'admin123') {
-        return { token: 'local-dev-token', user: { email, role: 'admin' } }
+    if (err instanceof TypeError || (err as Error).message === 'Failed to fetch') {
+      const devAdmin = localDevAdminLogin(email, password)
+      if (devAdmin) {
+        setAuthToken(devAdmin.token)
+        return devAdmin
       }
       throw new Error('Invalid admin email or password')
     }
@@ -61,70 +167,188 @@ export async function adminLogin(
   }
 }
 
-export async function submitOrder(payload: OrderPayload): Promise<OrderResponse> {
+export async function customerRegister(payload: {
+  email: string
+  password: string
+  full_name?: string
+  phone?: string
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await request('/api/auth', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'register', ...payload })
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Registration failed')
+  setAuthToken(data.token)
+  return data
+}
+
+export async function customerLogin(payload: {
+  email: string
+  password: string
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await request('/api/auth', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'login', ...payload })
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Login failed')
+  setAuthToken(data.token)
+  return data
+}
+
+export async function verifySession(): Promise<{ valid: boolean; user?: AuthUser }> {
+  const res = await request('/api/auth', {
+    method: 'GET',
+    headers: authHeaders()
+  })
+  if (res.status === 404) {
+    const token = getAuthToken()
+    if (import.meta.env.DEV && token === 'local-dev-token') {
+      const devEmail = import.meta.env.VITE_DEV_ADMIN_EMAIL as string | undefined
+      return { valid: true, user: { id: 'admin', email: devEmail || 'admin@firstlook.in', role: 'admin' } }
+    }
+    return { valid: false }
+  }
+  const data = await res.json()
+  if (!res.ok) return { valid: false }
+  return data
+}
+
+export function logout(): void {
+  setAuthToken(null)
+}
+
+/* ---------------------------------------------------------------- Products */
+
+export async function fetchProducts({
+  featured = false
+}: { featured?: boolean } = {}): Promise<{ products: Product[] | null; storage: string }> {
+  const res = await request(
+    `/api/products${featured ? '?featured=true' : ''}`,
+    { headers: authHeaders() }
+  )
+  if (res.status === 404) {
+    return { products: null, storage: 'client-seed' }
+  }
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Failed to load products')
+  return { products: data.products ?? null, storage: data.storage ?? 'client-seed' }
+}
+
+export async function createProduct(
+  payload: Record<string, unknown>,
+  idempotencyKey?: string
+): Promise<{ product: unknown; storage: string }> {
+  const res = await request('/api/products', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { ...authHeaders(), ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) }
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Failed to create product')
+  return data
+}
+
+/* ---------------------------------------------------------------- Orders */
+
+export async function submitOrder(
+  payload: OrderPayload,
+  idempotencyKey?: string
+): Promise<OrderResponse> {
   try {
-    const res = await fetch('/api/orders', {
+    const res = await request('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      headers: {
+        ...authHeaders(),
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {})
+      }
     })
     if (res.status === 404) {
       return {
-        id: `#FL-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`,
+        id: `#FL-${new Date().getFullYear()}-${String(
+          Math.floor(1000 + Math.random() * 9000)
+        )}`,
         status: 'Confirmed',
         createdAt: new Date().toISOString(),
         paymentMethod: payload.paymentMethod,
-        total: payload.total,
+        total: payload.total
       }
     }
     const data = await res.json()
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to place order')
-    }
+    if (!res.ok) throw new Error(data.error || 'Failed to place order')
     return data.order
   } catch (err) {
-    if (err instanceof TypeError) {
+    if (err instanceof TypeError || (err as Error).message === 'Failed to fetch') {
       return {
-        id: `#FL-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`,
+        id: `#FL-${new Date().getFullYear()}-${String(
+          Math.floor(1000 + Math.random() * 9000)
+        )}`,
         status: 'Confirmed',
         createdAt: new Date().toISOString(),
         paymentMethod: payload.paymentMethod,
-        total: payload.total,
+        total: payload.total
       }
     }
     throw err
   }
 }
+
+export async function fetchOrders({
+  limit = 50
+}: { limit?: number } = {}): Promise<{ orders: unknown[]; storage: string }> {
+  const res = await request(`/api/orders?limit=${limit}`, { headers: authHeaders() })
+  if (res.status === 404) {
+    return { orders: [], storage: 'memory' }
+  }
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Failed to load orders')
+  return { orders: data.orders ?? [], storage: data.storage ?? 'memory' }
+}
+
+/* ---------------------------------------------------------------- Contact */
 
 export async function submitContact(payload: {
   name: string
   phone: string
+  email?: string
   message: string
 }): Promise<{ ok: boolean; message: string }> {
   try {
-    const res = await fetch('/api/contact', {
+    const res = await request('/api/contact', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload)
     })
     if (res.status === 404) {
       return {
         ok: true,
-        message: 'Inquiry received. Our Sendurai store team will reach out shortly.',
+        message: 'Inquiry received. Our Sendurai store team will reach out shortly.'
       }
     }
     const data = await res.json()
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to send inquiry')
-    }
+    if (!res.ok) throw new Error(data.error || 'Failed to send inquiry')
     return data
   } catch (err) {
-    if (err instanceof TypeError) {
+    if (err instanceof TypeError || (err as Error).message === 'Failed to fetch') {
       return {
         ok: true,
-        message: 'Inquiry received. Our Sendurai store team will reach out shortly.',
+        message: 'Inquiry received. Our Sendurai store team will reach out shortly.'
       }
     }
     throw err
   }
+}
+
+/* ---------------------------------------------------------------- Health */
+
+export async function fetchHealth(): Promise<{
+  status: string
+  storage: string
+  env: Record<string, boolean>
+  timestamp: string
+}> {
+  const res = await request('/api/health')
+  const data = await res.json()
+  return data
 }

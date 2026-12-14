@@ -17,6 +17,9 @@ dist-ssr
 !.env.example
 *.local
 
+# Blender render output (generated, not committed)
+blender/output
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
