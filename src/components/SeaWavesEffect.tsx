@@ -1,9 +1,9 @@
 /**
- * SeaWavesEffect — subtle mouse-following ripple overlay for the landing page.
+ * SeaWavesEffect — minimal mouse-following pulse overlay for the landing page.
  *
- * Draws gentle expanding wave rings where the pointer moves, overlaid on the
- * showroom stage. Disabled under prefers-reduced-motion. Pure canvas, zero
- * dependencies, zero cost.
+ * Draws small, subtle, quick-fading ripple rings right at the pointer — a
+ * gentle "ping" rather than a large expanding swirl. Disabled under
+ * prefers-reduced-motion. Pure canvas, zero dependencies, zero cost.
  */
 import { useEffect, useRef, useState } from 'react'
 
@@ -43,22 +43,24 @@ export function SeaWavesEffect() {
       ctx.clearRect(0, 0, width, height)
       const now = Date.now()
 
-      // Add a new wave at the pointer on each frame while it moves
+      // Add a small pulse at the pointer on each move frame
       if (pointer.x > 0 && pointer.y > 0) {
         wavesRef.current.push({ x: pointer.x, y: pointer.y, t: now })
       }
 
-      // Prune old waves (> 1.2s)
-      wavesRef.current = wavesRef.current.filter((w) => now - w.t < 1200)
+      // Prune old waves quickly (short lifespan -> minimal effect)
+      wavesRef.current = wavesRef.current.filter((w) => now - w.t < 700)
 
       for (const wave of wavesRef.current) {
         const age = now - wave.t
-        const life = 1 - age / 1200
+        const life = 1 - age / 700
         if (life <= 0) continue
 
-        const radius = (age / 1200) * 140
-        const alpha = life * 0.14
-        const lineWidth = 2 * life
+        // Small radius, stays tiny — max ~26px, never a big swirl
+        const radius = (age / 700) * 26
+        // Very subtle gold, fades fast
+        const alpha = life * 0.09
+        const lineWidth = 1.2 * life
 
         ctx.beginPath()
         ctx.arc(wave.x, wave.y, radius, 0, Math.PI * 2)
