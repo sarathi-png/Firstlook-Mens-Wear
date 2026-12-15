@@ -23,7 +23,8 @@ export default defineConfig(({ mode }) => {
             'router-vendor': ['react-router-dom'],
             'motion-vendor': ['framer-motion'],
             'icons-vendor': ['lucide-react'],
-            'supabase-vendor': ['@supabase/supabase-js']
+            'supabase-vendor': ['@supabase/supabase-js'],
+            'three-vendor': ['three']
           }
         }
       }
