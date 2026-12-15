@@ -162,7 +162,7 @@ export default function Home() {
         <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center md:bottom-6" aria-hidden="true">
           <div className="hud-glass flex items-center gap-2 rounded-[9999px] border border-[#2A2A2E] px-6 py-2 md:px-12">
             <span className="font-display text-[16px] leading-none text-[#C6A66B]">360</span>
-            <span className="font-label text-label-micro uppercase text-[#A1A1A1]">Drag to rotate</span>
+            <span className="font-label text-label-micro uppercase text-[#A1A1A1]">Drag to rotate garment</span>
           </div>
         </div>
       </section>
