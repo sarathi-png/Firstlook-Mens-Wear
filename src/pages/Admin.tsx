@@ -3,7 +3,7 @@
  * Routes between admin views using React Router.
  */
 import { useState, useEffect } from 'react'
-import { Link, useNavigate, Outlet, useLocation } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { fetchProducts, createProduct } from '@/lib/api'
 import {
@@ -51,7 +51,6 @@ const NAV_ITEMS: { k: AdminView; l: string; Icon: React.ComponentType<{ classNam
 export default function Admin() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
   const [adminView, setAdminView] = useState<AdminView>('overview')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [editingProduct, setEditingProduct] = useState<{ id: string; name: string } | null>(null)
@@ -151,7 +150,7 @@ export default function Admin() {
             />
           )}
           {adminView === 'inventory' && <AdminInventory />}
-          {adminView === 'orders' && <AdminOrders setFilter={() => {}} />}
+          {adminView === 'orders' && <AdminOrders />}
           {adminView === 'orderDetail' && <AdminOrderDetail onBack={() => setAdminView('orders')} />}
           {adminView === 'customers' && <AdminCustomers />}
           {adminView === 'categories' && <AdminCategories />}
@@ -449,7 +448,7 @@ function AdminInventory() {
   )
 }
 
-function AdminOrders({ setFilter }: { setFilter: () => void }) {
+function AdminOrders() {
   const orders = [
     { id: '#FL-2026-0843', customer: 'Arjun Karthik', payment: 'UPI · Paid', total: '₹4,057', status: 'Confirmed', statusColor: 'bg-amber-500/20 text-amber-400' },
     { id: '#FL-2026-0842', customer: 'Praveen Raj', payment: 'COD · Pending', total: '₹2,499', status: 'Shipped', statusColor: 'bg-blue-500/20 text-blue-400' },
@@ -612,6 +611,15 @@ function AdminSettings() {
         <div>
           <label className="text-[11px] text-[#A1A1A1] block mb-1">WhatsApp Number</label>
           <input defaultValue="+91 XXXXX XXXXX" className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none" />
+        </div>
+        <div>
+          <label className="text-[11px] text-[#A1A1A1] block mb-1">Logo Image URL (landing header)</label>
+          <input
+            defaultValue=""
+            placeholder="https://cdn.com/logo.svg"
+            className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]"
+          />
+          <p className="text-[10px] text-[#A1A1A1]/60 mt-1">Enter a public image URL for the FL logo mark shown in the landing header.</p>
         </div>
         <button className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold">Save Settings</button>
       </div>

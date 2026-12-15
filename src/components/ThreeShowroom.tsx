@@ -53,27 +53,29 @@ export function ShowroomStage() {
     container.appendChild(dom)
 
     /* ---------- Lights ---------- */
-    const ambient = new THREE.AmbientLight(0xffffff, 0.4)
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6)
     scene.add(ambient)
 
-    const fill = new THREE.DirectionalLight(0xffffff, 0.55)
-    fill.position.set(-2, 4, 2)
-    fill.castShadow = true
-    fill.shadow.camera.left = -3
-    fill.shadow.camera.right = 3
-    fill.shadow.camera.top = 3
-    fill.shadow.camera.bottom = -3
-    scene.add(fill)
+    /* Front key light — models the figure so it reads clearly against black */
+    const key = new THREE.DirectionalLight(0xffffff, 0.9)
+    key.position.set(1.2, 2.6, 3.2)
+    key.lookAt(0, 1.0, 0)
+    key.castShadow = true
+    key.shadow.camera.left = -3
+    key.shadow.camera.right = 3
+    key.shadow.camera.top = 3
+    key.shadow.camera.bottom = -3
+    scene.add(key)
 
-    /* Warm gold rim light — brand accent, reads as "lit studio" */
-    const rim = new THREE.SpotLight(GOLD, 3, 14, 0.5, 0.35, 1)
-    rim.position.set(3.2, 2.4, -1.6)
+    /* Warm gold rim light — brand accent, separates the figure from the background */
+    const rim = new THREE.SpotLight(GOLD, 4.5, 16, 0.55, 0.3, 1)
+    rim.position.set(3.4, 2.6, -1.8)
     rim.lookAt(0, 1.1, 0)
     rim.castShadow = true
     scene.add(rim)
 
-    const rimBack = new THREE.PointLight(GOLD, 1.1, 10)
-    rimBack.position.set(-3, 1, 3.2)
+    const rimBack = new THREE.PointLight(GOLD, 1.6, 11)
+    rimBack.position.set(-3.2, 1.2, 3.4)
     scene.add(rimBack)
 
     /* ---------- Ground ---------- */
@@ -92,7 +94,7 @@ export function ShowroomStage() {
     /* ---------- Mannequin (procedural, no asset) ---------- */
     const mannequin = new THREE.Group()
 
-    const matBody = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.55, metalness: 0.35 })   // charcoal overshirt
+    const matBody = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.55, metalness: 0.35 })   // charcoal overshirt
     const matSkin = new THREE.MeshStandardMaterial({ color: 0xe3dccf, roughness: 0.72, metalness: 0.04 })   // mannequin skin
     const matKnit = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.92, metalness: 0.08 })   // charcoal knit
     const matTrim = new THREE.MeshStandardMaterial({ color: GOLD, roughness: 0.4, metalness: 0.65 })        // gold trim

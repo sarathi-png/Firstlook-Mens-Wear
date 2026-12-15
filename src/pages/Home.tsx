@@ -12,6 +12,7 @@ import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Menu, ShoppingBag, User, X } from 'lucide-react'
 import { ShowroomStage } from '@/components/ThreeShowroom'
+import { SeaWavesEffect } from '@/components/SeaWavesEffect'
 import { useAuth } from '@/contexts/AuthContext'
 import { useCart } from '@/contexts/CartContext'
 
@@ -123,6 +124,9 @@ export default function Home() {
       >
         <ShowroomStage />
 
+        {/* Sea waves mouse-tracking ripple effect */}
+        <SeaWavesEffect />
+
         <div className="pointer-events-none relative z-30 mx-auto w-full max-w-[1400px] px-4 pb-24 pt-32 md:px-12 md:pb-28">
           <div className="animate-hero-enter pointer-events-auto flex max-w-[600px] flex-col items-start gap-4 md:gap-6">
             <p className="font-label text-label-hud uppercase text-[#C6A66B]">
@@ -147,7 +151,7 @@ export default function Home() {
               </Link>
               <Link
                 to="/collections"
-                className="font-label text-label-hud inline-flex items-center justify-center rounded-[9999px] border border-[#2A2A2E] bg-[#121214]/40 uppercase text-white backdrop-blur-sm transition-all duration-200 hover:border-[#C6A66B] hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B] active:scale-[0.98]"
+                className="font-label text-label-hud inline-flex items-center justify-center rounded-[9999px] border-2 border-[#C6A66B]/50 bg-[#121214]/60 px-8 py-3.5 uppercase text-white backdrop-blur-md shadow-[0_0_20px_rgba(198,166,107,0.15)] transition-all duration-200 hover:border-[#C6A66B] hover:bg-[#121214]/80 hover:text-[#C6A66B] hover:shadow-[0_0_30px_rgba(198,166,107,0.35)] focus-visible:outline-2 focus-visible:outline-[#C6A66B] focus-visible:outline-offset-2 active:scale-[0.98]"
               >
                 Explore collection
               </Link>
