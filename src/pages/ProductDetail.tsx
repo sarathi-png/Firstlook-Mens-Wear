@@ -2,13 +2,14 @@
  * Product detail page — product image, colour variants, size/qty selection, buy controls.
  * No 3D drag / tilt effect on the product image.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useProducts } from '@/hooks/useProducts'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
 import { ProductCard } from '@/components/ProductCard'
 import { ShoppingBag, Minus, Plus, Truck, RefreshCw, ShieldCheck } from 'lucide-react'
+import { trackEvent } from '@/lib/api'
 import type { Product } from '@/lib/api'
 
 export default function ProductDetail() {
@@ -21,6 +22,17 @@ export default function ProductDetail() {
   const [qty, setQty] = useState(1)
   const [selectedColor, setSelectedColor] = useState<string | null>(null)
 
+  const product = (products ?? []).find((p) => p.id === id)
+
+  useEffect(() => {
+    if (!product) return
+    trackEvent({
+      event: 'product_view',
+      path: `/product/${id}`,
+      metadata: { productId: product.id, name: product.name, category: product.category }
+    })
+  }, [id, product])
+
   if (loading) {
     return (
       <section className="max-w-[1400px] mx-auto px-4 md:px-6 py-12">
@@ -28,8 +40,6 @@ export default function ProductDetail() {
       </section>
     )
   }
-
-  const product = (products ?? []).find((p) => p.id === id)
 
   if (!product) {
     return (

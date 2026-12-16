@@ -10,6 +10,7 @@
  * there to avoid duplicate chrome. All other routes keep the standard shell.
  */
 import type { ReactNode } from 'react'
+import { useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider } from '@/contexts/AuthContext'
 import { CartProvider } from '@/contexts/CartContext'
@@ -27,10 +28,15 @@ import Contact from '@/pages/Contact'
 import Account from '@/pages/Account'
 import Auth from '@/pages/Auth'
 import Admin from '@/pages/Admin'
+import { trackEvent } from '@/lib/api'
 
 function AppShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const hideChrome = pathname === '/' || pathname.startsWith('/admin')
+
+  useEffect(() => {
+    trackEvent({ event: 'page_view', path: pathname })
+  }, [pathname])
 
   return (
     <div className="min-h-screen bg-[#080808] text-white selection:bg-[#C6A66B]/30">

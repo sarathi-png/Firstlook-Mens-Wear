@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
+import { trackEvent } from '@/lib/api'
 import { Truck, RefreshCw, ShieldCheck, Phone, MapPin } from 'lucide-react'
 import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
 
@@ -83,6 +84,12 @@ export default function Checkout() {
       if (order) {
         navigate('/order-confirmed', { replace: true, state: { order } })
         showToast('Order placed successfully', `Order #${order.id.replace('#', '')}`)
+        trackEvent({
+          event: 'order_placed',
+          path: '/checkout',
+          value: total,
+          metadata: { paymentMethod, itemCount: cart.length }
+        })
       }
     } catch {
       setOrderPlaced(false)

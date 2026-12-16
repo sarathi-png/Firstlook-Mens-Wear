@@ -8,16 +8,23 @@ import { useAuth } from '@/contexts/AuthContext'
 import {
   createProduct,
   createCoupon,
+  createCategory,
+  deleteCategory,
   deleteCoupon,
   deleteProduct,
+  fetchCategories,
   fetchCoupons,
+  fetchAnalyticsStats,
   fetchOrders,
   fetchProducts,
+  updateCategory,
   updateCoupon,
   updateProduct,
+  type CategoryRecord,
   type CouponRecord,
   type OrderRecord,
-  type Product
+  type Product,
+  type AnalyticsStats
 } from '@/lib/api'
 import {
   CATEGORY_OPTIONS,
@@ -46,7 +53,8 @@ import {
   Upload,
   Trash2,
   Minus,
-  Check
+  Check,
+  Edit
 } from 'lucide-react'
 
 type AdminView =
@@ -1470,72 +1478,292 @@ function AdminCustomers() {
 /* ---------------------------------------------------------------- Categories */
 
 function AdminCategories() {
-  const [products, setProducts] = useState<Product[]>([])
+  const [categories, setCategories] = useState<CategoryRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [form, setForm] = useState({
+    name: '',
+    slug: '',
+    description: '',
+    image_url: '',
+    is_active: true,
+    sort_order: '0'
+  })
+
+  const loadCategories = async () => {
+    setError(null)
+    try {
+      const data = await fetchCategories()
+      setCategories(data.categories)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load categories')
+    } finally {
+      setLoading(false)
+    }
+  }
 
   useEffect(() => {
-    let mounted = true
-    ;(async () => {
-      try {
-        const data = await fetchProducts({ featured: false })
-        if (mounted) setProducts(data.products ?? [])
-      } catch {
-        /* leave empty */
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    })()
-    return () => {
-      mounted = false
-    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadCategories()
   }, [])
 
-  const categories = useMemo(() => {
-    const names = [...CATEGORY_OPTIONS] as string[]
-    for (const name of getProductCategories(products)) {
-      if (name !== 'All' && !names.some((n) => normalizeCategory(n) === normalizeCategory(name))) {
-        names.push(name)
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setSaved(null)
+    setSaving(true)
+    try {
+      const payload = {
+        name: form.name.trim(),
+        slug: form.slug.trim() || form.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        description: form.description.trim() || undefined,
+        image_url: form.image_url.trim() || null,
+        is_active: form.is_active,
+        sort_order: Number(form.sort_order || 0)
       }
+      if (editingId) {
+        await updateCategory(editingId, payload)
+        setSaved('Category updated successfully.')
+      } else {
+        await createCategory(payload)
+        setSaved('Category created successfully.')
+      }
+      setEditingId(null)
+      setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
+      await loadCategories()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save category')
+    } finally {
+      setSaving(false)
     }
-    return names.map((name) => ({
-      name,
-      count: products.filter(
-        (p) => normalizeCategory(p.category) === normalizeCategory(name)
-      ).length
-    }))
-  }, [products])
+  }
+
+  const handleEdit = (cat: CategoryRecord) => {
+    setEditingId(cat.id)
+    setForm({
+      name: cat.name,
+      slug: cat.slug,
+      description: cat.description || '',
+      image_url: cat.image_url || '',
+      is_active: cat.is_active,
+      sort_order: String(cat.sort_order)
+    })
+  }
+
+  const handleCancelEdit = () => {
+    setEditingId(null)
+    setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
+    setError(null)
+    setSaved(null)
+  }
+
+  const handleToggle = async (cat: CategoryRecord) => {
+    try {
+      await updateCategory(cat.id, { is_active: !cat.is_active })
+      await loadCategories()
+      setSaved(`Category ${cat.name} ${cat.is_active ? 'paused' : 'activated'}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to toggle category')
+    }
+  }
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('Delete this category? Products assigned to it will keep their category reference.')) return
+    try {
+      await deleteCategory(id)
+      await loadCategories()
+      setSaved('Category deleted.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete category')
+    }
+  }
+
+  if (loading) {
+    return (
+      <div>
+        <h1 className="bebas text-[24px] tracking-wide">CATEGORY MANAGEMENT</h1>
+        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading categories…</div>
+      </div>
+    )
+  }
 
   return (
     <div>
-      <div>
-        <h1 className="bebas text-[24px] tracking-wide">CATEGORY MANAGEMENT</h1>
-        <p className="text-xs text-[#A1A1A1]">
-          Category counts are calculated from the live catalogue. Category records live in Neon
-          (public.categories).
-        </p>
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h1 className="bebas text-[24px] tracking-wide">CATEGORY MANAGEMENT</h1>
+          <p className="text-xs text-[#A1A1A1]">Create, edit, and organize product categories.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => { setEditingId(null); setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' }) }}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284]"
+        >
+          + Add Category
+        </button>
       </div>
-      {loading ? (
-        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading categories…</div>
-      ) : (
-        <div className="grid md:grid-cols-2 gap-4 mt-4">
-          {categories.map((cat) => (
-            <div
-              key={cat.name}
-              className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 flex justify-between items-center"
-            >
+
+      {editingId && (
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
+          <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Category' : 'Create Category'}</h2>
+          <form onSubmit={handleSave} className="space-y-3">
+            <div className="grid md:grid-cols-2 gap-3">
               <div>
-                <div className="text-sm font-semibold">{cat.name}</div>
-                <div className="text-xs text-[#A1A1A1]">
-                  {cat.count} {cat.count === 1 ? 'Product' : 'Products'}
-                </div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Name</label>
+                <input
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="e.g. Shirts"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
               </div>
-              <span className="text-[10px] tracking-[0.12em] text-[#C6A66B] border border-[#C6A66B]/30 px-2 py-1">
-                NEON
-              </span>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Slug</label>
+                <input
+                  value={form.slug}
+                  onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                  placeholder="e.g. shirts"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Description</label>
+                <input
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="Optional description"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Image URL</label>
+                <input
+                  value={form.image_url}
+                  onChange={(e) => setForm({ ...form, image_url: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Sort Order</label>
+                <input
+                  type="number"
+                  value={form.sort_order}
+                  onChange={(e) => setForm({ ...form, sort_order: e.target.value })}
+                  placeholder="0"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2 flex items-center gap-2">
+                <label className="text-[10px] text-[#A1A1A1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.is_active}
+                    onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                    className="accent-[#C6A66B]"
+                  />
+                  Active
+                </label>
+              </div>
             </div>
-          ))}
+            {error && <div className="text-xs text-red-400">{error}</div>}
+            {saved && <div className="text-xs text-emerald-400">{saved}</div>}
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 bg-[#C6A66B] text-black py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+              >
+                {saving ? 'Saving…' : editingId ? 'Update Category' : 'Create Category'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                className="px-3 py-2 text-xs text-[#A1A1A1] border border-[#292929] hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
         </div>
       )}
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold">Categories</h2>
+          {error && <span className="text-xs text-red-400">{error}</span>}
+        </div>
+        {categories.length === 0 ? (
+          <div className="text-center py-6 text-xs text-[#A1A1A1]">
+            No categories yet. Create your first category above.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {categories.map((c) => (
+              <div
+                key={c.id}
+                className={`p-3 border rounded bg-[#141414] flex items-center justify-between gap-3 ${
+                  c.is_active ? 'border-[#292929]' : 'border-red-500/20'
+                }`}
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-xs font-bold text-white">{c.name}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#292929] text-[#A1A1A1] border border-[#292929]/50">
+                      {c.slug}
+                    </span>
+                    {c.is_active ? (
+                      <span className="text-[10px] text-emerald-400">● Active</span>
+                    ) : (
+                      <span className="text-[10px] text-red-400">● Paused</span>
+                    )}
+                  </div>
+                  {c.description && (
+                    <div className="text-[10px] text-[#A1A1A1] truncate">{c.description}</div>
+                  )}
+                  <div className="text-[10px] text-[#A1A1A1] mt-1">
+                    Sort order: {c.sort_order} · Created {new Date(c.created_at).toLocaleDateString()}
+                  </div>
+                </div>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleEdit(c)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
+                    title="Edit"
+                  >
+                    <Edit className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggle(c)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
+                    title={c.is_active ? 'Pause' : 'Activate'}
+                  >
+                    {c.is_active ? (
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 8.25c0-2.365-3-4.28-6-4.283-2.953 0-5.482 1.581-5.957 4.279M21 8.25v11.25c0 2.365-3 4.28-6 4.283-2.953 0-5.482-1.581-5.957-4.279M3.75 4.25v11.25c0 2.365 3 4.28 6 4.283 2.953 0 5.482-1.581 5.957-4.279M3.75 4.25V4c0-2.365 3-4.28 6-4.283 2.953 0 5.482 1.581 5.957 4.279" /></svg>
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(c.id)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-red-400 transition-colors"
+                    title="Delete"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {saved && <div className="mt-3 text-xs text-emerald-400">{saved}</div>}
+      </div>
     </div>
   )
 }
@@ -1842,15 +2070,113 @@ function AdminOffers() {
 }
 
 function AdminAnalytics() {
+  const [stats, setStats] = useState<AnalyticsStats | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [range, setRange] = useState<'7d' | '30d' | '90d'>('7d')
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchAnalyticsStats(range)
+        if (mounted) setStats(data.stats)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load analytics')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [range])
+
+  if (loading) {
+    return (
+      <div>
+        <h1 className="bebas text-[24px] tracking-wide">ANALYTICS</h1>
+        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading analytics…</div>
+      </div>
+    )
+  }
+
   return (
     <div>
-      <h1 className="bebas text-[24px] tracking-wide">ANALYTICS</h1>
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-6 rounded-lg mt-4 max-w-[640px]">
-        <div className="text-sm font-medium">No analytics provider connected.</div>
-        <p className="text-xs text-[#A1A1A1] leading-relaxed mt-2">
-          Traffic, conversion and campaign charts will appear once an analytics provider (GA4 or
-          Plausible) is connected. Live revenue and order counts are available on the Overview page.
-        </p>
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h1 className="bebas text-[24px] tracking-wide">ANALYTICS</h1>
+          <p className="text-xs text-[#A1A1A1]">Self-hosted analytics — no external provider needed.</p>
+        </div>
+        <div className="flex gap-2">
+          {['7d', '30d', '90d'].map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setRange(r as '7d' | '30d' | '90d')}
+              className={`px-3 py-1.5 text-xs rounded border transition-colors ${
+                range === r
+                  ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                  : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/30'
+              }`}
+            >
+              {r === '7d' ? '7 Days' : r === '30d' ? '30 Days' : '90 Days'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded mb-4">{error}</div>}
+
+      <div className="grid md:grid-cols-3 gap-4 mb-6">
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+          <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.15em] mb-1">Page Views</div>
+          <div className="text-[24px] font-bold">{stats?.pageViews ?? 0}</div>
+        </div>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+          <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.15em] mb-1">Orders</div>
+          <div className="text-[24px] font-bold">{stats?.orders ?? 0}</div>
+        </div>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+          <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.15em] mb-1">Revenue</div>
+          <div className="text-[24px] font-bold">₹{stats?.totalRevenue?.toLocaleString() ?? 0}</div>
+        </div>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+          <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.15em] mb-1">Conversion</div>
+          <div className="text-[24px] font-bold">{stats?.conversionRate ?? 0}%</div>
+        </div>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+          <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.15em] mb-1">Total Events</div>
+          <div className="text-[24px] font-bold">{stats?.totalEvents ?? 0}</div>
+        </div>
+      </div>
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[640px]">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold">Events by Type</h2>
+          <p className="text-[10px] text-[#A1A1A1]">Last {range === '7d' ? '7' : range === '30d' ? '30' : '90'} days</p>
+        </div>
+        {(stats?.byEvent ?? []).length === 0 ? (
+          <div className="text-center py-6 text-xs text-[#A1A1A1]">
+            No events yet. Visit your storefront to start generating analytics data.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(stats?.byEvent ?? []).map((e) => (
+              <div key={e.event} className="flex items-center justify-between p-2 border border-[#1C1C1C] rounded bg-[#141414]">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-white">{e.event.replace(/_/g, ' ')}</span>
+                  <span className="text-[10px] text-[#A1A1A1]">{e.count}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {e.totalValue > 0 && (
+                    <span className="text-[10px] text-emerald-400">₹{e.totalValue.toLocaleString()}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

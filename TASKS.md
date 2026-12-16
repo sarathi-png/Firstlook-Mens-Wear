@@ -81,3 +81,13 @@
 - [x] Coupon management API (api/coupons.ts) — create/list/update/delete coupons (admin only, Neon + memory fallback)
 - [x] Admin Offers page wired to coupon CRUD — create, edit, toggle active/pause, delete coupons
 - [x] All verifications pass: lint clean, build passes, 18 tests pass, API type-check clean
+
+## Phase 9: Categories & Analytics (COMPLETE)
+- [x] Category CRUD API (api/categories.ts) — create/list/update/delete categories (admin only, Neon + memory fallback)
+- [x] Admin Categories page — add, edit, toggle active/pause, delete categories with full UI
+- [x] Schema migration: public.analytics_events table added to neon/schema.sql
+- [x] Custom self-hosted analytics API (api/analytics.ts) — record events + aggregated stats (no GA4/Plausible needed)
+- [x] Auto page-view tracking on all routes via AppShell
+- [x] Product view tracking on /product/:id
+- [x] Order placed tracking in Checkout
+- [x] Admin Analytics page — real stats: page views, orders, revenue, conversion rate, events by type

@@ -151,6 +151,19 @@ create table public.inquiries (
 );
 
 -- ------------------------------------------------------------
+-- Analytics events (self-hosted, no external provider needed)
+-- ------------------------------------------------------------
+create table public.analytics_events (
+  id uuid default gen_random_uuid() primary key,
+  event text not null,
+  path text not null,
+  referrer text,
+  value numeric,
+  metadata jsonb default '{}',
+  created_at timestamptz default now()
+);
+
+-- ------------------------------------------------------------
 -- Admin audit log
 -- ------------------------------------------------------------
 create table public.audit_logs (

@@ -489,3 +489,115 @@ export async function deleteCoupon(id: string): Promise<{ ok: boolean; storage: 
   return res.json()
 }
 
+/* ---------------------------------------------------------------- Categories (admin) */
+
+export interface CategoryRecord {
+  id: string
+  name: string
+  slug: string
+  description?: string | null
+  image_url?: string | null
+  is_active: boolean
+  sort_order: number
+  created_at: string
+}
+
+export interface CategoryPayload {
+  name: string
+  slug?: string
+  description?: string
+  image_url?: string | null
+  is_active?: boolean
+  sort_order?: number
+}
+
+export async function fetchCategories(): Promise<{
+  categories: CategoryRecord[]
+  storage: string
+}> {
+  const res = await request('/api/categories')
+  if (!res.ok) throw new Error('Failed to fetch categories')
+  return res.json()
+}
+
+export async function createCategory(payload: CategoryPayload): Promise<{
+  category: CategoryRecord
+  storage: string
+}> {
+  const res = await request('/api/categories', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to create category')
+  }
+  return res.json()
+}
+
+export async function updateCategory(
+  id: string,
+  payload: Partial<CategoryPayload>
+): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/categories?id=${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to update category')
+  }
+  return res.json()
+}
+
+export async function deleteCategory(id: string): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/categories?id=${id}`, {
+    method: 'DELETE'
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to delete category')
+  }
+  return res.json()
+}
+
+/* ---------------------------------------------------------------- Analytics (self-hosted) */
+
+export interface AnalyticsStats {
+  totalEvents: number
+  pageViews: number
+  orders: number
+  totalRevenue: number
+  conversionRate: number
+  byEvent: Array<{ event: string; count: number; totalValue: number }>
+}
+
+export interface AnalyticsEventPayload {
+  event: 'page_view' | 'order_placed' | 'product_view' | 'add_to_cart' | 'checkout_started' | 'coupon_applied' | 'signup' | 'signin'
+  path: string
+  referrer?: string
+  value?: number
+  metadata?: Record<string, string | number>
+}
+
+export async function trackEvent(payload: AnalyticsEventPayload): Promise<void> {
+  try {
+    await request('/api/analytics', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+  } catch {
+    /* Analytics failures should never break the user experience */
+  }
+}
+
+export async function fetchAnalyticsStats(range: '7d' | '30d' | '90d' = '7d'): Promise<{
+  stats: AnalyticsStats
+  storage: string
+  range: string
+}> {
+  const res = await request(`/api/analytics?range=${range}`)
+  if (!res.ok) throw new Error('Failed to fetch analytics')
+  return res.json()
+}
+
