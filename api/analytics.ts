@@ -67,7 +67,8 @@ export default async function handler(
     /* Public write — no auth required so the storefront can fire events */
     const validation = await validateBody(req, EventSchema)
     if (!validation.ok) {
-      sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
     const body = validation.data
@@ -102,7 +103,8 @@ export default async function handler(
   /* GET stats — admin only */
   const auth = requireAdmin(req)
   if (!auth.ok) {
-    sendJson(res, auth.status, { error: auth.error })
+    const err = auth as { ok: false; status: number; error: string }
+    sendJson(res, err.status, { error: err.error })
     return
   }
 

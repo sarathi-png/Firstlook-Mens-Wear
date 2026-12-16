@@ -62,7 +62,8 @@ export default async function handler(
 
   const auth = requireAdmin(req)
   if (!auth.ok) {
-    sendJson(res, auth.status, { error: auth.error })
+    const err = auth as { ok: false; status: number; error: string }
+    sendJson(res, err.status, { error: err.error })
     return
   }
 
@@ -75,7 +76,8 @@ export default async function handler(
   if (req.method === 'POST') {
     const validation = await validateBody(req, CouponSchema)
     if (!validation.ok) {
-      sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
     const body = validation.data
@@ -121,7 +123,8 @@ export default async function handler(
     }
     const validation = await validateBody(req, CouponSchema.partial())
     if (!validation.ok) {
-      sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
     try {
