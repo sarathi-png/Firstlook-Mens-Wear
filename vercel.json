@@ -8,9 +8,6 @@
     { "source": "/api/:path*", "destination": "/api/:path*" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
-  "redirects": [
-    { "source": "/admin", "destination": "/admin/login", "statusCode": 302 }
-  ],
   "headers": [
     {
       "source": "/(.*)",

@@ -18,7 +18,7 @@ dist-ssr
 *.local
 
 # Blender render output (generated, not committed)
-blender/output
+blender/
 
 # Editor directories and files
 .vscode/*

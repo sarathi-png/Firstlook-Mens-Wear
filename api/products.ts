@@ -1,5 +1,4 @@
 import type { ServerResponse } from 'node:http'
-import crypto from 'node:crypto'
 import {
   sendJson,
   validateBody,
@@ -17,6 +16,76 @@ import { pool, query } from './db.js'
 
 const neonConfigured = () => Boolean(pool)
 
+type DbRow = Record<string, unknown>
+
+function dbErrorCode(err: unknown): string | undefined {
+  return (err as { code?: string } | null)?.code
+}
+
+function sendDbError(res: ServerResponse, err: unknown): void {
+  const code = dbErrorCode(err)
+  if (code === '23505') {
+    sendJson(res, 409, { error: 'A product with this SKU or slug already exists' })
+    return
+  }
+  if (code === '23514') {
+    sendJson(res, 400, {
+      error: 'Product data violates a database check (original price must be >= selling price, stock >= 0)'
+    })
+    return
+  }
+  if (code === '23503') {
+    sendJson(res, 400, { error: 'Invalid category reference' })
+    return
+  }
+  console.error('[api/products] database error:', err)
+  sendJson(res, 502, { error: 'Database unavailable. Please try again.' })
+}
+
+function mapProductRow(row: DbRow): Record<string, unknown> {
+  return {
+    id: row.id,
+    sku: row.sku,
+    name: row.name,
+    slug: row.slug,
+    description: row.description ?? '',
+    categoryId: row.category_id ?? null,
+    category: (row.category_name as string | null) || 'Uncategorised',
+    color: row.color ?? '',
+    price: Number(row.base_price ?? 0),
+    basePrice: Number(row.base_price ?? 0),
+    originalPrice: row.original_price != null ? Number(row.original_price) : undefined,
+    stock: Number(row.stock ?? 0),
+    flags: Array.isArray(row.flags) ? row.flags : [],
+    sizes:
+      Array.isArray(row.sizes) && row.sizes.length ? row.sizes : ['S', 'M', 'L', 'XL'],
+    image: row.image_url ?? '',
+    imageUrl: row.image_url ?? '',
+    images: Array.isArray(row.images) ? row.images : [],
+    model3dUrl: row.model_3d_url ?? undefined,
+    isActive: row.is_active,
+    isFeatured: row.is_featured,
+    isNewArrival: row.is_new_arrival,
+    isTrending: row.is_trending,
+    sold: Number(row.sold ?? 0),
+    createdAt: row.created_at,
+    product_variants: Array.isArray(row.product_variants) ? row.product_variants : []
+  }
+}
+
+async function resolveCategoryId(body: {
+  categoryId?: string | null
+  category?: string
+}): Promise<string | null> {
+  if (body.categoryId) return body.categoryId
+  if (!body.category) return null
+  const found = await query(
+    'SELECT id FROM public.categories WHERE lower(name) = lower($1) LIMIT 1',
+    [body.category.trim()]
+  )
+  return (found.rows[0]?.id as string | undefined) ?? null
+}
+
 /* =========================================================================
    PRODUCTS
    ========================================================================= */
@@ -33,56 +102,34 @@ export default async function productsHandler(
     return
   }
 
+  const url = new URL(req.url || '/', 'http://localhost')
+
   if (req.method === 'GET') {
-    const featured = req.headers['x-featured'] === 'true'
+    const featured =
+      url.searchParams.get('featured') === 'true' || req.headers['x-featured'] === 'true'
     if (neonConfigured()) {
       try {
-        let sql = `
-          SELECT p.*,
+        const conditions = ['p.is_active = true']
+        if (featured) conditions.push('p.is_featured = true')
+        const sql = `
+          SELECT p.*, c.name AS category_name, c.slug AS category_slug,
                  COALESCE(json_agg(v.*) FILTER (WHERE v.id IS NOT NULL), '[]') AS product_variants
           FROM public.products p
+          LEFT JOIN public.categories c ON c.id = p.category_id
           LEFT JOIN public.product_variants v ON v.product_id = p.id
+          WHERE ${conditions.join(' AND ')}
+          GROUP BY p.id, c.name, c.slug
+          ORDER BY p.created_at DESC
         `
-        const params: unknown[] = []
-        const where: string[] = []
-        if (featured) {
-          where.push('p.is_active = true AND p.is_featured = true')
-        } else {
-          where.push('p.is_active = true')
-        }
-        sql += ` WHERE ${where.join(' AND ')} GROUP BY p.id ORDER BY p.created_at DESC`
-        const dbRes = await query(sql, params)
-        const rows = dbRes.rows
-        // Map DB column names to frontend Product interface field names
-        const products = rows.map((row) => ({
-          id: row.id,
-          sku: row.sku,
-          name: row.name,
-          slug: row.slug,
-          price: Number(row.base_price),
-          originalPrice: row.original_price ? Number(row.original_price) : undefined,
-          category: row.category_id,
-          image: row.image_url,
-          images: row.images || [],
-          color: row.color || '',
-          stock: row.stock,
-          sizes: row.sizes || ['S', 'M', 'L', 'XL'],
-          flags: row.flags || [],
-          sold: row.sold || 0,
-          model3dUrl: row.model_3d_url,
-          isActive: row.is_active,
-          isFeatured: row.is_featured,
-          isNewArrival: row.is_new_arrival,
-          isTrending: row.is_trending,
-          product_variants: row.product_variants || []
-        }))
+        const dbRes = await query(sql)
+        const products = dbRes.rows.map((row) => mapProductRow(row as DbRow))
         sendJson(res, 200, { products, storage: 'neon' })
         return
-      } catch {
-        /* fall through */
+      } catch (err) {
+        console.error('[api/products] GET failed, using client-seed fallback:', err)
       }
     }
-    /* Client-seeded fallback (catalog lives in frontend data.ts) */
+    /* Client-seeded fallback (catalog lives in frontend data) */
     sendJson(res, 200, { products: null, storage: 'client-seed' })
     return
   }
@@ -93,6 +140,121 @@ export default async function productsHandler(
     const err = admin as { ok: false; status: number; error: string }
     sendJson(res, err.status, { error: err.error })
     return
+  }
+
+  /* ---- DELETE (soft delete so order history stays intact) ---- */
+  if (req.method === 'DELETE') {
+    const id = url.searchParams.get('id')
+    if (!id) {
+      sendJson(res, 400, { error: 'Product id is required' })
+      return
+    }
+    if (neonConfigured()) {
+      try {
+        const dbRes = await query(
+          'UPDATE public.products SET is_active = false, updated_at = now() WHERE id = $1 RETURNING id',
+          [id]
+        )
+        if (!dbRes.rowCount) {
+          sendJson(res, 404, { error: 'Product not found' })
+          return
+        }
+        sendJson(res, 200, { ok: true, storage: 'neon' })
+        return
+      } catch (err) {
+        sendDbError(res, err)
+        return
+      }
+    }
+    sendJson(res, 200, { ok: true, storage: 'memory' })
+    return
+  }
+
+  /* ---- PATCH / PUT (update existing product) ---- */
+  if (req.method === 'PATCH' || req.method === 'PUT') {
+    const id = url.searchParams.get('id')
+    if (!id) {
+      sendJson(res, 400, { error: 'Product id is required' })
+      return
+    }
+    const validation = await validateBody(req, ProductSchema.partial())
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const body = validation.data
+
+    if (!neonConfigured()) {
+      sendJson(res, 503, { error: 'Database is not configured; changes cannot be saved.' })
+      return
+    }
+
+    try {
+      const sets: string[] = []
+      const values: unknown[] = []
+      const push = (column: string, value: unknown) => {
+        values.push(value)
+        sets.push(`${column} = $${values.length}`)
+      }
+
+      if (body.sku !== undefined) push('sku', body.sku.trim())
+      if (body.name !== undefined) push('name', body.name.trim())
+      if (body.slug !== undefined) push('slug', body.slug.trim())
+      if (body.description !== undefined) push('description', body.description || null)
+      if (body.category !== undefined || body.categoryId !== undefined) {
+        const categoryId = await resolveCategoryId(body)
+        if (body.category && !categoryId) {
+          sendJson(res, 400, { error: `Unknown category: ${body.category}` })
+          return
+        }
+        push('category_id', categoryId)
+      }
+      if (body.color !== undefined) push('color', body.color || null)
+      if (body.basePrice !== undefined) push('base_price', body.basePrice)
+      if (body.originalPrice !== undefined) push('original_price', body.originalPrice)
+      if (body.stock !== undefined) push('stock', body.stock)
+      if (body.flags !== undefined) push('flags', body.flags)
+      if (body.sizes !== undefined) push('sizes', body.sizes)
+      if (body.imageUrl !== undefined) push('image_url', body.imageUrl || null)
+      if (body.images !== undefined) push('images', body.images)
+      if (body.isActive !== undefined) push('is_active', body.isActive)
+      if (body.isFeatured !== undefined) push('is_featured', body.isFeatured)
+      if (body.isNewArrival !== undefined) push('is_new_arrival', body.isNewArrival)
+      if (body.isTrending !== undefined) push('is_trending', body.isTrending)
+
+      if (!sets.length) {
+        sendJson(res, 400, { error: 'No fields to update' })
+        return
+      }
+
+      values.push(id)
+      const dbRes = await query(
+        `UPDATE public.products SET ${sets.join(', ')}, updated_at = now()
+         WHERE id = $${values.length} AND is_active = true
+         RETURNING id`,
+        values
+      )
+      if (!dbRes.rowCount) {
+        sendJson(res, 404, { error: 'Product not found' })
+        return
+      }
+      const full = await query(
+        `SELECT p.*, c.name AS category_name
+         FROM public.products p
+         LEFT JOIN public.categories c ON c.id = p.category_id
+         WHERE p.id = $1`,
+        [id]
+      )
+      sendJson(res, 200, {
+        product: mapProductRow(full.rows[0] as DbRow),
+        storage: 'neon'
+      })
+      return
+    } catch (err) {
+      sendDbError(res, err)
+      return
+    }
   }
 
   if (req.method === 'POST') {
@@ -107,67 +269,68 @@ export default async function productsHandler(
       }
     }
 
+    const validation = await validateBody(req, ProductSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const body = validation.data
+
+    if (!neonConfigured()) {
+      sendJson(res, 503, { error: 'Database is not configured; changes cannot be saved.' })
+      return
+    }
+
     try {
-      const validation = await validateBody(req, ProductSchema)
-      if (!validation.ok) {
-        const err = validation as { ok: false; errors: string[] }
-        sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      const categoryId = await resolveCategoryId(body)
+      if (body.category && !categoryId) {
+        sendJson(res, 400, { error: `Unknown category: ${body.category}` })
         return
       }
-      const body = validation.data
-
-      if (neonConfigured()) {
-        try {
-          const dbRes = await query(
-            `INSERT INTO public.products
-               (sku, name, slug, description, category_id, color, base_price, original_price,
-                stock, flags, sizes, image_url, images, model_3d_url, is_active, is_featured,
-                is_new_arrival, is_trending)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-             RETURNING *`,
-            [
-              body.sku,
-              body.name,
-              body.slug,
-              body.description || null,
-              body.categoryId || null,
-              body.color || null,
-              body.basePrice,
-              body.originalPrice || null,
-              body.stock,
-              body.flags || [],
-              body.sizes,
-              body.imageUrl || null,
-              body.images,
-              body.model3dUrl || null,
-              body.isActive,
-              body.isFeatured,
-              body.isNewArrival,
-              body.isTrending
-            ]
-          )
-          const product = dbRes.rows[0]
-          const response = { product, storage: 'neon' }
-          const bodyStr = JSON.stringify(response)
-          if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
-          sendJson(res, 201, response)
-          return
-        } catch {
-          sendJson(res, 502, { error: 'Database unavailable' })
-          return
-        }
+      if (body.originalPrice != null && body.originalPrice < body.basePrice) {
+        sendJson(res, 400, { error: 'Original price must be greater than or equal to selling price' })
+        return
       }
-
-      const response = {
-        product: { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() },
-        storage: 'memory'
-      }
+      const dbRes = await query(
+        `INSERT INTO public.products
+           (sku, name, slug, description, category_id, color, base_price, original_price,
+            stock, flags, sizes, image_url, images, model_3d_url, is_active, is_featured,
+            is_new_arrival, is_trending)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         RETURNING *`,
+        [
+          body.sku.trim(),
+          body.name.trim(),
+          body.slug.trim(),
+          body.description || null,
+          categoryId,
+          body.color || null,
+          body.basePrice,
+          body.originalPrice ?? null,
+          body.stock,
+          body.flags || [],
+          body.sizes,
+          body.imageUrl || null,
+          body.images,
+          body.model3dUrl || null,
+          body.isActive,
+          body.isFeatured,
+          body.isNewArrival,
+          body.isTrending
+        ]
+      )
+      const product = mapProductRow({
+        ...(dbRes.rows[0] as DbRow),
+        category_name: body.category ?? null
+      })
+      const response = { product, storage: 'neon' }
       const bodyStr = JSON.stringify(response)
       if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
       sendJson(res, 201, response)
       return
-    } catch {
-      sendJson(res, 400, { error: 'Invalid product payload' })
+    } catch (err) {
+      sendDbError(res, err)
       return
     }
   }

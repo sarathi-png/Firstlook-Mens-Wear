@@ -31,6 +31,7 @@ export interface Product {
   price: number
   originalPrice?: number
   category: string
+  categoryId?: string | null
   image: string
   images: string[]
   color: string
@@ -42,6 +43,40 @@ export interface Product {
   model3dUrl?: string
   imageUrl?: string
   isFeatured?: boolean
+  isActive?: boolean
+  isNewArrival?: boolean
+  isTrending?: boolean
+  createdAt?: string
+}
+
+export interface OrderItemRecord {
+  productId?: string | null
+  name: string
+  sku?: string | null
+  size?: string
+  qty: number
+  price: number
+}
+
+export interface OrderRecord {
+  id: string
+  orderCode?: string
+  customerName: string
+  phone: string
+  email?: string | null
+  address?: string
+  city?: string
+  pinCode?: string
+  paymentMethod: 'UPI' | 'COD' | 'ONLINE'
+  paymentStatus?: string
+  subtotal: number
+  discount: number
+  delivery: number
+  total: number
+  coupon?: string
+  status: string
+  createdAt: string
+  items?: OrderItemRecord[]
 }
 
 export interface CartItem {
@@ -250,6 +285,30 @@ export async function createProduct(
   return data
 }
 
+export async function updateProduct(
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ product: Product; storage: string }> {
+  const res = await request(`/api/products?id=${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+    headers: authHeaders()
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Failed to update product')
+  return data
+}
+
+export async function deleteProduct(id: string): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/products?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Failed to delete product')
+  return data
+}
+
 /* ---------------------------------------------------------------- Orders */
 
 export async function submitOrder(
@@ -297,14 +356,14 @@ export async function submitOrder(
 
 export async function fetchOrders({
   limit = 50
-}: { limit?: number } = {}): Promise<{ orders: unknown[]; storage: string }> {
+}: { limit?: number } = {}): Promise<{ orders: OrderRecord[]; storage: string }> {
   const res = await request(`/api/orders?limit=${limit}`, { headers: authHeaders() })
   if (res.status === 404) {
     return { orders: [], storage: 'memory' }
   }
   const data = await res.json()
   if (!res.ok) throw new Error(data.error || 'Failed to load orders')
-  return { orders: data.orders ?? [], storage: data.storage ?? 'memory' }
+  return { orders: (data.orders ?? []) as OrderRecord[], storage: data.storage ?? 'memory' }
 }
 
 /* ---------------------------------------------------------------- Contact */

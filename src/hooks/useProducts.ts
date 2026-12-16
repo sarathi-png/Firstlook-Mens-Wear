@@ -446,7 +446,11 @@ export function useProducts() {
     setLoading(true)
     try {
       const data = await fetchProducts({ featured: false })
-      setStorage(data.storage as any)
+      const nextStorage =
+        data.storage === 'neon' || data.storage === 'memory'
+          ? data.storage
+          : 'client-seed'
+      setStorage(nextStorage)
       setProducts(data.products ?? SEEDED)
     } catch {
       setProducts(SEEDED)
@@ -456,6 +460,7 @@ export function useProducts() {
   }, [])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load()
   }, [load])
 

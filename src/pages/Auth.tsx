@@ -1,25 +1,46 @@
 /**
  * Auth page — customer login / register and admin sign-in.
  */
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBrandLogo } from '@/hooks/useBrandLogo'
 
-type Tab = 'signin' | 'signup' | 'admin'
+type Tab = 'signin' | 'signup'
+type Mode = 'customer' | 'admin'
 
 export default function Auth() {
+  const [searchParams] = useSearchParams()
   const [tab, setTab] = useState<Tab>('signin')
-  const [mode, setMode] = useState<'customer' | 'admin'>('customer')
+  const [mode, setMode] = useState<Mode>(() =>
+    searchParams.get('mode') === 'admin' ? 'admin' : 'customer'
+  )
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
   const [phone, setPhone] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const { login, register, adminLogin, isAuthenticated } = useAuth()
+  const { user, isAuthenticated, isAdmin, login, register, adminLogin } = useAuth()
   const navigate = useNavigate()
+  const brandLogo = useBrandLogo()
 
-  if (isAuthenticated) navigate('/account', { replace: true })
+  const requestedMode = searchParams.get('mode') === 'admin' ? 'admin' : 'customer'
+  const [prevRequestedMode, setPrevRequestedMode] = useState<Mode>(requestedMode)
+
+  if (requestedMode !== prevRequestedMode) {
+    setPrevRequestedMode(requestedMode)
+    setMode(requestedMode)
+  }
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    if (mode === 'admin') {
+      if (isAdmin) navigate('/admin', { replace: true })
+    } else {
+      navigate('/account', { replace: true })
+    }
+  }, [isAuthenticated, isAdmin, mode, navigate])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -33,7 +54,12 @@ export default function Auth() {
         await login(email, password, false)
         navigate('/account', { replace: true })
       } else {
-        await register({ email, password, full_name: fullName || undefined, phone: phone || undefined })
+        await register({
+          email,
+          password,
+          full_name: fullName || undefined,
+          phone: phone || undefined
+        })
         navigate('/account', { replace: true })
       }
     } catch (err) {
@@ -48,7 +74,17 @@ export default function Auth() {
       <div className="max-w-[420px] w-full">
         <div className="mb-8">
           <div className="flex items-center gap-2 mb-3">
-            <div className="w-8 h-8 bg-[#C6A66B] text-black flex items-center justify-center font-bold text-sm">FL</div>
+            {brandLogo ? (
+              <img
+                src={brandLogo}
+                alt="First Look Menswear logo"
+                className="h-9 w-auto max-w-[140px] object-contain"
+              />
+            ) : (
+              <div className="w-8 h-8 bg-[#C6A66B] text-black flex items-center justify-center font-bold text-sm">
+                FL
+              </div>
+            )}
             <span className="bebas text-xl tracking-[0.15em]">FIRST LOOK</span>
           </div>
           {mode === 'admin' ? (
@@ -71,55 +107,101 @@ export default function Auth() {
 
         <form onSubmit={handleSubmit} className="space-y-3">
           {mode === 'admin' || tab === 'signin' ? (
-            <>
-              <div>
-                <label className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">Email</label>
-                <input
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  type="email"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-4 py-3 text-sm outline-none focus:border-[#C6A66B]"
-                />
-              </div>
-            </>
+            <div>
+              <label
+                htmlFor="auth-email"
+                className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1"
+              >
+                Email
+              </label>
+              <input
+                id="auth-email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                type="email"
+                required
+                autoComplete="email"
+                className="w-full mt-1 bg-[#141414] border border-[#292929] px-4 py-3 text-sm outline-none focus:border-[#C6A66B]"
+              />
+            </div>
           ) : (
             <>
               <div>
-                <label className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">Full Name</label>
+                <label
+                  htmlFor="auth-full-name"
+                  className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1"
+                >
+                  Full Name
+                </label>
                 <input
+                  id="auth-full-name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
+                  autoComplete="name"
                   className="w-full mt-1 bg-[#141414] border border-[#292929] px-4 py-3 text-sm outline-none focus:border-[#C6A66B]"
                 />
               </div>
               <div>
-                <label className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">Mobile / WhatsApp</label>
+                <label
+                  htmlFor="auth-phone"
+                  className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1"
+                >
+                  Mobile / WhatsApp
+                </label>
                 <input
+                  id="auth-phone"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
+                  autoComplete="tel"
                   className="w-full mt-1 bg-[#141414] border border-[#292929] px-4 py-3 text-sm outline-none focus:border-[#C6A66B]"
                 />
               </div>
             </>
           )}
           <div>
-            <label className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">Password</label>
+            <label
+              htmlFor="auth-password"
+              className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1"
+            >
+              Password
+            </label>
             <input
+              id="auth-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               type="password"
+              required
+              minLength={8}
+              autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
               className="w-full mt-1 bg-[#141414] border border-[#292929] px-4 py-3 text-sm outline-none focus:border-[#C6A66B]"
             />
           </div>
+          {mode === 'admin' && isAuthenticated && !isAdmin && user && (
+            <div className="bg-[#C6A66B]/10 border border-[#C6A66B]/20 text-[#E4C284] text-xs px-3 py-2 rounded">
+              Signed in as {user.email}. Signing in as admin will switch this browser session.
+            </div>
+          )}
           {error && (
-            <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded">{error}</div>
+            <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded">
+              {error}
+            </div>
           )}
           <button
             type="submit"
             disabled={loading}
             className="w-full bg-[#C6A66B] text-black py-3.5 text-sm font-semibold tracking-wide hover:bg-[#E4C284] disabled:opacity-50"
           >
-            {loading ? (mode === 'admin' ? 'Signing In...' : tab === 'signin' ? 'Signing In...' : 'Creating Account...') : mode === 'admin' ? 'Sign In to Dashboard' : tab === 'signin' ? 'Sign In' : 'Create Account'}
+            {loading
+              ? mode === 'admin'
+                ? 'Signing In...'
+                : tab === 'signin'
+                  ? 'Signing In...'
+                  : 'Creating Account...'
+              : mode === 'admin'
+                ? 'Sign In to Dashboard'
+                : tab === 'signin'
+                  ? 'Sign In'
+                  : 'Create Account'}
           </button>
         </form>
 
@@ -131,7 +213,12 @@ export default function Auth() {
                 <span className="text-[#C6A66B] text-xs"> (ADMIN_EMAIL / ADMIN_PASSWORD).</span>
               </p>
               <button
-                onClick={() => { setMode('customer'); setTab('signin') }}
+                type="button"
+                onClick={() => {
+                  setMode('customer')
+                  setTab('signin')
+                  setError(null)
+                }}
                 className="w-full border border-[#292929] py-2.5 text-xs text-[#A1A1A1] hover:text-white transition-colors"
               >
                 ← Back to Store
@@ -141,20 +228,40 @@ export default function Auth() {
             <>
               <p className="text-[11px] text-[#A1A1A1] text-center mb-4">
                 Don't have an account?{' '}
-                <button onClick={() => setTab('signup')} className="text-[#C6A66B] hover:text-[#E4C284]">Create one</button>
+                <button
+                  type="button"
+                  onClick={() => setTab('signup')}
+                  className="text-[#C6A66B] hover:text-[#E4C284]"
+                >
+                  Create one
+                </button>
               </p>
               <p className="text-[11px] text-[#A1A1A1] text-center mb-6">
                 Store admin?{' '}
-                <button onClick={() => { setMode('admin'); setTab('signin') }} className="text-[#C6A66B] hover:text-[#E4C284]">Admin sign in</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('admin')
+                    setTab('signin')
+                    setError(null)
+                  }}
+                  className="text-[#C6A66B] hover:text-[#E4C284]"
+                >
+                  Admin sign in
+                </button>
               </p>
             </>
           ) : (
-            <>
-              <p className="text-[11px] text-[#A1A1A1] text-center mb-4">
-                Already have an account?{' '}
-                <button onClick={() => setTab('signin')} className="text-[#C6A66B] hover:text-[#E4C284]">Sign in</button>
-              </p>
-            </>
+            <p className="text-[11px] text-[#A1A1A1] text-center mb-4">
+              Already have an account?{' '}
+              <button
+                type="button"
+                onClick={() => setTab('signin')}
+                className="text-[#C6A66B] hover:text-[#E4C284]"
+              >
+                Sign in
+              </button>
+            </p>
           )}
         </div>
       </div>

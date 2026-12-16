@@ -42,7 +42,6 @@ export function Product3DViewer({ product, baseUrl }: Product3DViewerProps) {
 
   const heroImage = product.imageUrl || product.image
   const turntableBase = `${baseUrl || ''}/products/${product.id}/turntable`
-  const heroUrl = `${baseUrl || ''}/products/${idOrSlug(product)}/hero.png`
 
   // Probe whether turntable frames exist (cheap HEAD on first frame).
   useEffect(() => {
@@ -198,6 +197,3 @@ export function Product3DViewer({ product, baseUrl }: Product3DViewerProps) {
   )
 }
 
-function idOrSlug(p: { id: string; name: string }) {
-  return p.id
-}

@@ -11,7 +11,7 @@
  */
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
-import { sendJson, readJsonBody, rateLimit, handleCorsPreflight, type ApiRequest } from './_utils.js'
+import { sendJson, rateLimit, handleCorsPreflight, type ApiRequest } from './_utils.js'
 
 const RAZORPAY_SECRET = process.env.RAZORPAY_KEY_SECRET || ''
 
@@ -65,18 +65,23 @@ export default async function handler(
     return
   }
 
-  const event = payload as { event?: string; payload?: { order?: { entity?: { id?: string; status?: string } } } }
+  const event = payload as {
+    id?: string
+    event?: string
+    payload?: {
+      order?: { entity?: { id?: string; status?: string } }
+      payment?: { entity?: { id?: string; order_id?: string; status?: string } }
+    }
+  }
 
   /* Idempotency: skip already-processed events (store event ids in DB/Redis in prod) */
-  const eventId = (event as any).id || (event as any).payload?.order?.entity?.id || ''
+  const eventId = event.id || event.payload?.order?.entity?.id || event.payload?.payment?.entity?.id || ''
 
   /* ---- Handle payment captured ---- */
   if (event.event === 'payment.captured' || event.event === 'order.paid') {
-    const orderId = event.payload?.order?.entity?.id
-    const status = event.payload?.order?.entity?.status
     // TODO: Look up order by payment_reference in DB and set payment_status='paid'
     // Example (Neon/pg):
-    // await query("UPDATE public.orders SET payment_status='paid', payment_reference=$1 WHERE order_code=$2", [orderId, orderId])
+    // await query("UPDATE public.orders SET payment_status='paid', payment_reference=$1 WHERE order_code=$2", [paymentId, orderId])
   }
 
   /* Acknowledge quickly */

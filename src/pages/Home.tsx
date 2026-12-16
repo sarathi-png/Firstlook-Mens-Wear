@@ -15,6 +15,7 @@ import { ShowroomStage } from '@/components/ThreeShowroom'
 import { SeaWavesEffect } from '@/components/SeaWavesEffect'
 import { useAuth } from '@/contexts/AuthContext'
 import { useCart } from '@/contexts/CartContext'
+import { useBrandLogo } from '@/hooks/useBrandLogo'
 
 const NAV_ITEMS = [
   { label: 'Home', href: '/' },
@@ -27,6 +28,7 @@ export default function Home() {
   const { cartCount } = useCart()
   const { isAuthenticated } = useAuth()
   const { pathname } = useLocation()
+  const brandLogo = useBrandLogo()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const accountHref = isAuthenticated ? '/account' : '/auth'
@@ -41,9 +43,17 @@ export default function Home() {
             aria-label="First Look Menswear — home"
             className="group flex items-center gap-3 rounded-[9999px] focus-visible:outline-2 focus-visible:outline-[#C6A66B]"
           >
-            <span className="font-display flex h-9 w-9 items-center justify-center rounded-[9999px] border border-[#C6A66B]/70 bg-[#121214]/80 text-[17px] text-[#C6A66B] transition-colors duration-200 group-hover:bg-[#C6A66B] group-hover:text-[#080808]">
-              FL
-            </span>
+            {brandLogo ? (
+              <img
+                src={brandLogo}
+                alt="First Look Menswear logo"
+                className="h-9 w-auto max-w-[120px] object-contain"
+              />
+            ) : (
+              <span className="font-display flex h-9 w-9 items-center justify-center rounded-[9999px] border border-[#C6A66B]/70 bg-[#121214]/80 text-[17px] text-[#C6A66B] transition-colors duration-200 group-hover:bg-[#C6A66B] group-hover:text-[#080808]">
+                FL
+              </span>
+            )}
             <span className="flex flex-col leading-none">
               <span className="font-display text-[17px] tracking-[0.04em] text-white">FIRST LOOK.</span>
               <span className="font-label text-label-micro uppercase text-[#A1A1A1]">MENSWEAR</span>

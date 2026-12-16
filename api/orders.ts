@@ -8,6 +8,8 @@ import {
   rateLimit,
   idempotent,
   setIdempotent,
+  getBearerToken,
+  verifyToken,
   type ApiRequest
 } from './_utils.js'
 
@@ -54,21 +56,115 @@ export default async function handler(
   }
 
   if (req.method === 'GET') {
-    const limit = Math.min(parseInt(req.headers['x-limit']?.toString() || '50', 10), 100)
+    const token = getBearerToken(req)
+    const decoded = token ? verifyToken(token) : null
+    if (!decoded) {
+      sendJson(res, 401, { error: 'Authentication required' })
+      return
+    }
+    const isAdmin = decoded.role === 'admin'
+    const email = String(decoded.email || '').toLowerCase()
+    const url = new URL(req.url || '/', 'http://localhost')
+    const limit = Math.min(
+      parseInt(url.searchParams.get('limit') || req.headers['x-limit']?.toString() || '50', 10) || 50,
+      100
+    )
+
     if (neonConfigured()) {
       try {
-        const dbRes = await query(
-          'SELECT * FROM public.orders ORDER BY created_at DESC LIMIT $1',
-          [limit]
-        )
-        const rows = dbRes.rows
-        sendJson(res, 200, { orders: rows, storage: 'neon' })
+        const selectSql = `
+          SELECT o.id, o.order_code, o.customer_name, o.phone, o.email, o.address, o.city,
+                 o.pin_code, o.payment_method, o.payment_status, o.subtotal, o.discount,
+                 o.delivery, o.total, o.coupon_code, o.status, o.created_at,
+                 COALESCE(
+                   json_agg(
+                     json_build_object(
+                       'productId', oi.product_id,
+                       'name', oi.product_name,
+                       'sku', oi.sku,
+                       'size', oi.size,
+                       'qty', oi.qty,
+                       'price', oi.unit_price
+                     )
+                   ) FILTER (WHERE oi.id IS NOT NULL),
+                   '[]'
+                 ) AS items
+          FROM public.orders o
+          LEFT JOIN public.order_items oi ON oi.order_id = o.id
+        `
+        const dbRes = isAdmin
+          ? await query(
+              `${selectSql}
+               GROUP BY o.id
+               ORDER BY o.created_at DESC LIMIT $1`,
+              [limit]
+            )
+          : await query(
+              `${selectSql}
+               WHERE lower(o.email) = $1
+               GROUP BY o.id
+               ORDER BY o.created_at DESC LIMIT $2`,
+              [email, limit]
+            )
+        const orders = (dbRes.rows as Array<Record<string, unknown>>).map((row) => ({
+          id: row.order_code,
+          orderCode: row.order_code,
+          customerName: row.customer_name,
+          phone: row.phone,
+          email: row.email,
+          address: row.address,
+          city: row.city,
+          pinCode: row.pin_code,
+          paymentMethod: row.payment_method,
+          paymentStatus: row.payment_status,
+          subtotal: Number(row.subtotal ?? 0),
+          discount: Number(row.discount ?? 0),
+          delivery: Number(row.delivery ?? 0),
+          total: Number(row.total ?? 0),
+          coupon: row.coupon_code ?? undefined,
+          status: row.status,
+          createdAt: row.created_at,
+          items: Array.isArray(row.items)
+            ? (row.items as Array<Record<string, unknown>>).map((item) => ({
+                productId: item.productId ?? null,
+                name: item.name ?? '',
+                sku: item.sku ?? null,
+                size: item.size ?? '',
+                qty: Number(item.qty ?? 0),
+                price: Number(item.price ?? 0)
+              }))
+            : []
+        }))
+        sendJson(res, 200, { orders, storage: 'neon' })
         return
-      } catch {
-        /* fall through to memory */
+      } catch (err) {
+        console.error('[api/orders] GET failed, falling back to memory:', err)
       }
     }
-    sendJson(res, 200, { orders: orders.slice(0, limit), storage: 'memory' })
+
+    const memoryOrders = (isAdmin
+      ? orders
+      : orders.filter((o) => (o.email || '').toLowerCase() === email)
+    ).slice(0, limit).map((o) => ({
+      id: o.order_code,
+      orderCode: o.order_code,
+      customerName: o.customerName,
+      phone: o.phone,
+      email: o.email,
+      address: o.address,
+      city: o.city,
+      pinCode: o.pinCode,
+      paymentMethod: o.paymentMethod,
+      subtotal: o.subtotal,
+      discount: o.discount,
+      delivery: o.delivery,
+      total: o.total,
+      coupon: o.coupon,
+      status: o.status,
+      createdAt: o.createdAt,
+      items: o.items
+    }))
+    sendJson(res, 200, { orders: memoryOrders, storage: 'memory' })
     return
   }
 
@@ -102,8 +198,9 @@ export default async function handler(
       (sum, item) => sum + item.price * item.qty,
       0
     )
-    const discount = body.discount || 0
-    const delivery = body.delivery || 0
+    const couponCode = (body.coupon || '').trim().toUpperCase()
+    const discount = couponCode === 'FIRST10' ? Math.round(recomputedSubtotal * 0.1) : 0
+    const delivery = 99
     const total = Math.max(0, recomputedSubtotal - discount + delivery)
 
     const orderCode = `#FL-${new Date().getFullYear()}-${String(
@@ -125,10 +222,11 @@ export default async function handler(
       try {
         await query(
           `INSERT INTO public.orders
-             (order_code, customer_name, phone, email, address, city, pin_code,
+             (id, order_code, customer_name, phone, email, address, city, pin_code,
               payment_method, subtotal, discount, delivery, total, coupon_code, status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
           [
+            orderRecord.id,
             orderCode,
             body.customerName,
             body.phone,
@@ -145,7 +243,10 @@ export default async function handler(
             'confirmed'
           ]
         )
-        // Insert order items
+        // Insert order items. Only link product_id when it is a valid UUID so
+        // carts persisted from the client-seed fallback still place orders.
+        const isUuid = (value: string) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
         for (const item of body.items) {
           await query(
             `INSERT INTO public.order_items
@@ -153,7 +254,7 @@ export default async function handler(
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
             [
               orderRecord.id,
-              item.productId,
+              isUuid(item.productId) ? item.productId : null,
               item.name,
               null,
               item.size,

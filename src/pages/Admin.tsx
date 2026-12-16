@@ -1,11 +1,28 @@
 /**
- * Admin portal — protected admin dashboard.
- * Routes between admin views using React Router.
+ * Admin portal — protected admin dashboard backed by live API data.
+ * Routes between admin views using local view state.
  */
-import { useState, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { fetchProducts, createProduct } from '@/lib/api'
+import {
+  createProduct,
+  deleteProduct,
+  fetchOrders,
+  fetchProducts,
+  updateProduct,
+  type OrderRecord,
+  type Product
+} from '@/lib/api'
+import {
+  CATEGORY_OPTIONS,
+  buildProductSlug,
+  getProductCategories,
+  normalizeCategory
+} from '@/lib/catalog'
+import { fileToOptimizedImage } from '@/lib/imageUpload'
+import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
+import { useBrandLogo } from '@/hooks/useBrandLogo'
 import {
   LayoutDashboard,
   Package,
@@ -20,7 +37,11 @@ import {
   LogOut,
   ChevronRight,
   Plus,
-  Search
+  Search,
+  Upload,
+  Trash2,
+  Minus,
+  Check
 } from 'lucide-react'
 
 type AdminView =
@@ -29,7 +50,6 @@ type AdminView =
   | 'addProduct'
   | 'inventory'
   | 'orders'
-  | 'orderDetail'
   | 'customers'
   | 'categories'
   | 'offers'
@@ -48,25 +68,70 @@ const NAV_ITEMS: { k: AdminView; l: string; Icon: React.ComponentType<{ classNam
   { k: 'settings', l: 'Settings', Icon: Settings }
 ]
 
+const STATUS_STYLES: Record<string, string> = {
+  confirmed: 'bg-amber-500/20 text-amber-400',
+  processing: 'bg-blue-500/20 text-blue-400',
+  shipped: 'bg-indigo-500/20 text-indigo-400',
+  delivered: 'bg-emerald-500/20 text-emerald-400',
+  cancelled: 'bg-red-500/20 text-red-400',
+  refunded: 'bg-red-500/20 text-red-400'
+}
+
+function formatINR(value: number): string {
+  return `₹${Math.round(value).toLocaleString('en-IN')}`
+}
+
+function formatDate(value?: string): string {
+  if (!value) return '—'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+function statusClass(status: string): string {
+  return STATUS_STYLES[(status || '').toLowerCase()] || 'bg-white/10 text-white/70'
+}
+
 export default function Admin() {
-  const { user, logout } = useAuth()
+  const { user, loading, logout } = useAuth()
   const navigate = useNavigate()
+  const brandLogo = useBrandLogo()
   const [adminView, setAdminView] = useState<AdminView>('overview')
-  const [mobileMenu, setMobileMenu] = useState(false)
-  const [editingProduct, setEditingProduct] = useState<{ id: string; name: string } | null>(null)
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null)
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#080808] text-white flex items-center justify-center text-sm text-[#A1A1A1]">
+        Checking admin session…
+      </div>
+    )
+  }
 
   if (!user || user.role !== 'admin') {
-    navigate('/auth', { replace: true })
-    return null
+    return <Navigate to="/auth?mode=admin" replace />
+  }
+
+  const goTo = (view: AdminView) => {
+    if (view === 'addProduct') setEditingProduct(null)
+    setAdminView(view)
+  }
+
+  const handleLogout = () => {
+    logout()
+    navigate('/', { replace: true })
   }
 
   return (
-    <div className="flex min-h-screen bg-[#080808] text-white">
-      {/* Sidebar */}
-      <aside className="w-[240px] bg-[#0A0A0A] border-r border-white/[0.06] hidden md:flex flex-col sticky top-0 h-screen">
+    <div className="min-h-screen bg-[#080808] text-white md:flex">
+      {/* Sidebar (desktop) */}
+      <aside className="w-[240px] bg-[#0A0A0A] border-r border-white/[0.06] hidden md:flex flex-col sticky top-0 h-screen shrink-0">
         <div className="p-6 border-b border-white/[0.06]">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-white text-black flex items-center justify-center font-bold text-[11px] tracking-[0.12em]">FL</div>
+            {brandLogo ? (
+              <img src={brandLogo} alt="First Look Menswear logo" className="w-8 h-8 object-contain" />
+            ) : (
+              <div className="w-8 h-8 bg-white text-black flex items-center justify-center font-bold text-[11px] tracking-[0.12em]">FL</div>
+            )}
             <div className="leading-none">
               <div className="bebas text-[16px] tracking-[0.14em] leading-none">FIRST LOOK</div>
               <div className="text-[9px] tracking-[0.16em] text-white/40">ADMIN CONSOLE</div>
@@ -76,11 +141,13 @@ export default function Admin() {
         <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
           {NAV_ITEMS.map((it) => {
             const Icon = it.Icon
-            const active = adminView === it.k
+            const active =
+              adminView === it.k || (adminView === 'addProduct' && it.k === 'products')
             return (
               <button
                 key={it.k}
-                onClick={() => setAdminView(it.k)}
+                type="button"
+                onClick={() => goTo(it.k)}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 text-[13px] transition-colors ${active ? 'bg-white text-black font-medium' : 'text-white/50 hover:text-white hover:bg-white/[0.04]'}`}
               >
                 <Icon className="w-4 h-4" /> {it.l}
@@ -90,13 +157,15 @@ export default function Admin() {
         </nav>
         <div className="p-3 border-t border-white/[0.06] space-y-1">
           <button
+            type="button"
             onClick={() => navigate('/')}
             className="w-full flex items-center gap-2 text-[12px] text-white/40 hover:text-white px-3 py-2 transition-colors"
           >
             <Eye className="w-4 h-4" /> View Store
           </button>
           <button
-            onClick={logout}
+            type="button"
+            onClick={handleLogout}
             className="w-full flex items-center gap-2 text-[12px] text-white/40 hover:text-white px-3 py-2 transition-colors"
           >
             <LogOut className="w-4 h-4" /> Sign Out
@@ -104,33 +173,43 @@ export default function Admin() {
         </div>
       </aside>
 
-      {/* Mobile nav */}
-      <div className="md:hidden bg-[#0F0F0F] border-b border-[#1C1C1C] p-3 grid grid-cols-2 gap-2">
-        {NAV_ITEMS.map((it) => (
-          <button
-            key={it.k}
-            onClick={() => { setAdminView(it.k); setMobileMenu(false) }}
-            className={`px-3 py-2 text-xs capitalize border ${adminView === it.k ? 'bg-[#C6A66B] text-black border-[#C6A66B]' : 'bg-[#1C1C1C] border-[#292929] text-[#A1A1A1]'}`}
-          >
-            {it.l}
-          </button>
-        ))}
-      </div>
+      <div className="flex-1 min-w-0">
+        {/* Mobile nav */}
+        <div className="md:hidden bg-[#0F0F0F] border-b border-[#1C1C1C] p-3 flex gap-2 overflow-x-auto">
+          {NAV_ITEMS.map((it) => (
+            <button
+              key={it.k}
+              type="button"
+              onClick={() => goTo(it.k)}
+              className={`whitespace-nowrap px-3 py-2 text-xs border ${adminView === it.k || (adminView === 'addProduct' && it.k === 'products') ? 'bg-[#C6A66B] text-black border-[#C6A66B]' : 'bg-[#1C1C1C] border-[#292929] text-[#A1A1A1]'}`}
+            >
+              {it.l}
+            </button>
+          ))}
+        </div>
 
-      <div className="flex-1 bg-[#080808] min-w-0">
+        {/* Header */}
         <div className="h-[56px] bg-[#0A0A0A] border-b border-white/[0.06] flex items-center justify-between px-4 md:px-8 sticky top-0 z-20">
           <div className="flex items-center gap-3">
-            <button className="md:hidden" onClick={() => setMobileMenu(!mobileMenu)}>
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg>
-            </button>
-            <span className="text-[13px] tracking-[0.06em] font-medium capitalize">{adminView}</span>
-            <span className="hidden md:inline text-[11px] tracking-[0.08em] text-white/30 border-l border-white/10 pl-3 ml-2">FIRST LOOK — SENDURAI</span>
+            <span className="text-[13px] tracking-[0.06em] font-medium">
+              {adminView === 'addProduct' ? (editingProduct ? 'Edit Product' : 'Add Product') : adminView}
+            </span>
+            <span className="hidden md:inline text-[11px] tracking-[0.08em] text-white/30 border-l border-white/10 pl-3 ml-2">
+              FIRST LOOK — SENDURAI
+            </span>
           </div>
           <div className="flex items-center gap-2.5">
-            <Link to="/" className="hidden md:flex items-center gap-2 bg-white/[0.06] border border-white/10 px-3.5 py-2 text-[11px] tracking-[0.06em] hover:bg-white hover:text-black transition-colors">
+            <Link
+              to="/"
+              className="hidden md:flex items-center gap-2 bg-white/[0.06] border border-white/10 px-3.5 py-2 text-[11px] tracking-[0.06em] hover:bg-white hover:text-black transition-colors"
+            >
               <Eye className="w-3.5 h-3.5" /> LIVE STORE
             </Link>
-            <button onClick={() => setAdminView('addProduct')} className="bg-white text-black px-4 py-2 text-[11px] tracking-[0.06em] font-medium hover:bg-[#E4C284] transition-colors flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => goTo('addProduct')}
+              className="bg-white text-black px-4 py-2 text-[11px] tracking-[0.06em] font-medium hover:bg-[#E4C284] transition-colors flex items-center gap-1"
+            >
               <Plus className="w-3.5 h-3.5" /> ADD PRODUCT
             </button>
           </div>
@@ -139,19 +218,26 @@ export default function Admin() {
         <div className="p-4 md:p-6">
           {adminView === 'overview' && <AdminOverview />}
           {adminView === 'products' && (
-            <AdminProducts setAdminView={setAdminView} onEdit={(p) => { setEditingProduct(p); setAdminView('addProduct') }} />
+            <AdminProducts
+              onAdd={() => goTo('addProduct')}
+              onEdit={(p) => {
+                setEditingProduct(p)
+                setAdminView('addProduct')
+              }}
+            />
           )}
           {adminView === 'addProduct' && (
             <AdminAddProduct
               editing={editingProduct}
-              setAdminView={setAdminView}
-              onBack={() => setAdminView('products')}
-              onSave={() => setAdminView('products')}
+              onBack={() => goTo('products')}
+              onSaved={() => {
+                setEditingProduct(null)
+                setAdminView('products')
+              }}
             />
           )}
           {adminView === 'inventory' && <AdminInventory />}
           {adminView === 'orders' && <AdminOrders />}
-          {adminView === 'orderDetail' && <AdminOrderDetail onBack={() => setAdminView('orders')} />}
           {adminView === 'customers' && <AdminCustomers />}
           {adminView === 'categories' && <AdminCategories />}
           {adminView === 'offers' && <AdminOffers />}
@@ -163,65 +249,161 @@ export default function Admin() {
   )
 }
 
-/* ---------------------------------------------------------------- Admin views (mock UI wired to hooks) */
+/* ---------------------------------------------------------------- Overview */
 
 function AdminOverview() {
+  const [products, setProducts] = useState<Product[]>([])
+  const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [orderError, setOrderError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const [productsRes, ordersRes] = await Promise.allSettled([
+          fetchProducts({ featured: false }),
+          fetchOrders({ limit: 100 })
+        ])
+        if (!mounted) return
+        if (productsRes.status === 'fulfilled') {
+          setProducts(productsRes.value.products ?? [])
+        }
+        if (ordersRes.status === 'fulfilled') {
+          setOrders(ordersRes.value.orders)
+        } else {
+          setOrderError(
+            ordersRes.reason instanceof Error ? ordersRes.reason.message : 'Could not load orders'
+          )
+        }
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const activeOrders = orders.filter((o) => (o.status || '').toLowerCase() !== 'cancelled')
+  const revenue = activeOrders.reduce((sum, o) => sum + (o.total || 0), 0)
+  const today = new Date().toDateString()
+  const todayOrders = orders.filter((o) => o.createdAt && new Date(o.createdAt).toDateString() === today)
+  const todaySales = todayOrders.reduce((sum, o) => sum + (o.total || 0), 0)
+  const pendingOrders = orders.filter((o) =>
+    ['confirmed', 'processing'].includes((o.status || '').toLowerCase())
+  ).length
+  const totalUnits = products.reduce((sum, p) => sum + (p.stock || 0), 0)
+  const categories = getProductCategories(products).filter((c) => c !== 'All')
+  const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 5).length
+
+  const cards = [
+    { l: 'Total Revenue', v: formatINR(revenue), s: `${activeOrders.length} active orders` },
+    { l: "Today's Sales", v: formatINR(todaySales), s: `${todayOrders.length} orders today` },
+    { l: 'Total Orders', v: String(orders.length), s: `${pendingOrders} pending` },
+    { l: 'Total Products', v: String(products.length), s: `${categories.length} categories · ${totalUnits} units` }
+  ]
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="bebas text-[28px] tracking-wide">DASHBOARD OVERVIEW</h1>
-        <p className="text-xs text-[#A1A1A1]">First Look Menswear · Sendurai · Live store metrics</p>
+        <p className="text-xs text-[#A1A1A1]">
+          First Look Menswear · Sendurai · Live store metrics{lowStock ? ` · ${lowStock} low-stock SKUs` : ''}
+        </p>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { l: 'Total Revenue', v: '₹4,82,900', s: '+14.2% MoM', c: 'text-emerald-400' },
-          { l: "Today's Sales", v: '₹18,450', s: '9 Orders', c: 'text-white' },
-          { l: 'Total Orders', v: '312', s: '14 Pending', c: 'text-amber-400' },
-          { l: 'Total Products', v: '64', s: '4 Categories', c: 'text-white' }
-        ].map((card) => (
-          <div key={card.l} className="bg-[#0F0F0F] border border-[#1C1C1C] p-4">
-            <div className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">{card.l}</div>
-            <div className="text-[22px] font-bold mt-1">{card.v}</div>
-            <div className={`text-xs mt-1 ${card.c}`}>{card.s}</div>
+      {loading ? (
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-8 text-center text-sm text-[#A1A1A1]">
+          Loading live metrics…
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {cards.map((card) => (
+              <div key={card.l} className="bg-[#0F0F0F] border border-[#1C1C1C] p-4">
+                <div className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">{card.l}</div>
+                <div className="text-[22px] font-bold mt-1">{card.v}</div>
+                <div className="text-xs mt-1 text-[#A1A1A1]">{card.s}</div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+          {orderError && (
+            <div className="bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs px-3 py-2">
+              Orders could not be loaded: {orderError}. Product metrics are still live.
+            </div>
+          )}
+        </>
+      )}
     </div>
   )
 }
 
-function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) => void; onEdit: (p: { id: string; name: string }) => void }) {
+/* ---------------------------------------------------------------- Products */
+
+function AdminProducts({ onAdd, onEdit }: { onAdd: () => void; onEdit: (p: Product) => void }) {
   const [q, setQ] = useState('')
-  const [products, setProducts] = useState<Array<{
-    id: string; name: string; sku: string; category: string; price: number; stock: number; flags: string[]
-  }>>([])
+  const [categoryFilter, setCategoryFilter] = useState('All')
+  const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   useEffect(() => {
+    let mounted = true
     ;(async () => {
       try {
         const data = await fetchProducts({ featured: false })
-        const list = data.products ?? []
-        setProducts(list.map((p) => ({
-          id: p.id,
-          name: p.name,
-          sku: p.sku,
-          category: p.category,
-          price: p.price,
-          stock: p.stock,
-          flags: p.flags ?? [],
-        })))
-      } catch {
-        /* keep empty */
+        if (mounted) {
+          if (data.products) setProducts(data.products)
+          else setError('Product API returned no catalogue data.')
+        }
+      } catch (err) {
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load products')
       } finally {
-        setLoading(false)
+        if (mounted) setLoading(false)
       }
     })()
+    return () => {
+      mounted = false
+    }
   }, [])
+
+  const categories = useMemo(() => {
+    const result = getProductCategories(products)
+    for (const option of CATEGORY_OPTIONS) {
+      if (!result.some((c) => normalizeCategory(c) === normalizeCategory(option))) {
+        result.push(option)
+      }
+    }
+    return result
+  }, [products])
+
+  const handleDelete = async (product: Product) => {
+    if (!window.confirm(`Remove "${product.name}" (${product.sku}) from the storefront?`)) return
+    setError(null)
+    setDeletingId(product.id)
+    try {
+      await deleteProduct(product.id)
+      setProducts((prev) => prev.filter((p) => p.id !== product.id))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete product')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const visible = products.filter((p) => {
+    if (categoryFilter !== 'All' && normalizeCategory(p.category) !== normalizeCategory(categoryFilter)) {
+      return false
+    }
+    if (!q.trim()) return true
+    const needle = q.trim().toLowerCase()
+    return `${p.name} ${p.sku} ${p.color} ${p.category}`.toLowerCase().includes(needle)
+  })
 
   if (loading) {
     return (
-      <div className="p-4">
+      <div>
         <h1 className="bebas text-[24px] tracking-wide">PRODUCT MANAGEMENT</h1>
         <div className="text-[#A1A1A1] text-center py-20">Loading products…</div>
       </div>
@@ -231,24 +413,51 @@ function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) 
   return (
     <div>
       <div className="flex flex-wrap justify-between gap-3 mb-4">
-        <h1 className="bebas text-[24px] tracking-wide">PRODUCT MANAGEMENT</h1>
-        <button className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold flex items-center gap-1" onClick={() => setAdminView('addProduct')}>
+        <div>
+          <h1 className="bebas text-[24px] tracking-wide">PRODUCT MANAGEMENT</h1>
+          <p className="text-xs text-[#A1A1A1]">{products.length} live products</p>
+        </div>
+        <button
+          type="button"
+          onClick={onAdd}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold flex items-center gap-1 hover:bg-[#E4C284]"
+        >
           <Plus className="w-4 h-4" /> Add New Product
         </button>
       </div>
-      <div className="flex gap-2 mb-4 overflow-x-auto">
-        {['All Categories', 'Casual Wear', 'Shirts', 'T-Shirts', 'Jeans & Trousers'].map((c) => (
-          <button key={c} className="whitespace-nowrap px-3 py-1.5 text-xs border bg-[#0F0F0F] border-[#1C1C1C] text-[#A1A1A1]">
-            {c}
+      {error && (
+        <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
+          {error}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2 mb-4">
+        {categories.map((c) => (
+          <button
+            key={c}
+            type="button"
+            onClick={() => setCategoryFilter(c)}
+            className={`whitespace-nowrap px-3 py-1.5 text-xs border ${
+              normalizeCategory(categoryFilter) === normalizeCategory(c)
+                ? 'bg-white text-black border-white'
+                : 'bg-[#0F0F0F] border-[#1C1C1C] text-[#A1A1A1]'
+            }`}
+          >
+            {c === 'All' ? 'All Categories' : c}
           </button>
         ))}
         <div className="ml-auto relative">
           <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2 text-[#A1A1A1]" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search products" className="bg-[#0F0F0F] border border-[#1C1C1C] pl-8 pr-3 py-1.5 text-xs w-[200px] outline-none" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search products"
+            aria-label="Search products"
+            className="bg-[#0F0F0F] border border-[#1C1C1C] pl-8 pr-3 py-1.5 text-xs w-[200px] outline-none focus:border-[#C6A66B]"
+          />
         </div>
       </div>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] overflow-x-auto">
-        <table className="w-full text-xs min-w-[700px]">
+        <table className="w-full text-xs min-w-[760px]">
           <thead className="bg-[#141414] text-[#A1A1A1]">
             <tr>
               <th className="text-left p-3">Product</th>
@@ -261,20 +470,66 @@ function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) 
             </tr>
           </thead>
           <tbody>
-            {products.filter((p) => !q || p.name.toLowerCase().includes(q.toLowerCase())).map((p) => (
-              <tr key={p.id} className="border-t border-[#1C1C1C]">
-                <td className="p-3 flex items-center gap-2">{p.name}</td>
-                <td>{p.sku}</td>
-                <td>{p.category}</td>
-                <td>₹{p.price.toLocaleString()}</td>
-                <td>{p.stock}</td>
-                <td><span className="text-[11px] bg-[#C6A66B]/20 text-[#C6A66B] px-1.5 py-0.5">{(p.flags ?? []).join(' · ') || 'Visible'}</span></td>
-                <td className="flex gap-1 p-3">
-                  <button onClick={() => onEdit(p)} className="bg-white text-black px-2 py-1 text-[11px]">Edit</button>
-                  <button className="bg-[#1C1C1C] border border-[#292929] px-2 py-1 text-[11px]">Delete</button>
+            {visible.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                  No products match this view.
                 </td>
               </tr>
-            ))}
+            ) : (
+              visible.map((p) => (
+                <tr key={p.id} className="border-t border-[#1C1C1C]">
+                  <td className="p-3">
+                    <div className="flex items-center gap-2.5">
+                      {p.image ? (
+                        <img
+                          src={p.image}
+                          alt={p.name}
+                          className="w-9 h-11 object-cover bg-[#141414] shrink-0"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="w-9 h-11 bg-[#141414] shrink-0" />
+                      )}
+                      <div>
+                        <div className="font-medium">{p.name}</div>
+                        {p.color ? <div className="text-[10px] text-[#A1A1A1]">{p.color}</div> : null}
+                      </div>
+                    </div>
+                  </td>
+                  <td>{p.sku}</td>
+                  <td>{p.category}</td>
+                  <td>{formatINR(p.price)}</td>
+                  <td className={p.stock === 0 ? 'text-red-400 font-semibold' : p.stock <= 5 ? 'text-amber-400' : ''}>
+                    {p.stock}
+                  </td>
+                  <td>
+                    <span className="text-[11px] bg-[#C6A66B]/20 text-[#C6A66B] px-1.5 py-0.5">
+                      {(p.flags ?? []).join(' · ') || 'Visible'}
+                    </span>
+                  </td>
+                  <td className="p-3">
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(p)}
+                        className="bg-white text-black px-2 py-1 text-[11px] hover:bg-[#E4C284]"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(p)}
+                        disabled={deletingId === p.id}
+                        className="bg-[#1C1C1C] border border-[#292929] px-2 py-1 text-[11px] hover:border-red-500/40 hover:text-red-400 disabled:opacity-40"
+                      >
+                        {deletingId === p.id ? '…' : 'Delete'}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -282,46 +537,148 @@ function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) 
   )
 }
 
-function AdminAddProduct({ editing, setAdminView, onBack, onSave }: { editing: { id: string; name: string } | null; setAdminView: (v: AdminView) => void; onBack: () => void; onSave: () => void }) {
-  const [form, setForm] = useState({
+/* ---------------------------------------------------------------- Add / Edit product */
+
+const ALL_SIZES = ['S', 'M', 'L', 'XL']
+const FLAG_OPTIONS = ['New Arrival', 'Trending', 'Featured']
+
+function AdminAddProduct({
+  editing,
+  onBack,
+  onSaved
+}: {
+  editing: Product | null
+  onBack: () => void
+  onSaved: () => void
+}) {
+  const [form, setForm] = useState(() => ({
     name: editing?.name || '',
-    sku: '',
-    category: 'Casual Wear',
-    price: '',
-    originalPrice: '',
-    stock: '',
-    description: '',
-    color: '',
-    imageUrl: '',
-    model3dUrl: '',
-  })
+    sku: editing?.sku || '',
+    category:
+      editing?.category && editing.category !== 'Uncategorised' ? editing.category : 'Casual Wear',
+    description: editing?.description || '',
+    color: editing?.color || '',
+    price: editing?.price != null ? String(editing.price) : '',
+    originalPrice: editing?.originalPrice != null ? String(editing.originalPrice) : '',
+    stock: editing?.stock != null ? String(editing.stock) : '',
+    imageUrl: editing?.imageUrl || editing?.image || '',
+    sizes: editing?.sizes?.length ? editing.sizes : ALL_SIZES,
+    flags: editing?.flags ?? []
+  }))
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [saveStatus, setSaveStatus] = useState<{ ok: boolean; msg: string } | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const categoryOptions = useMemo(() => {
+    const options: string[] = [...CATEGORY_OPTIONS]
+    if (editing?.category && editing.category !== 'Uncategorised' && !options.includes(editing.category)) {
+      options.push(editing.category)
+    }
+    return options
+  }, [editing])
+
+  const updateField = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const toggleSize = (size: string) => {
+    setForm((prev) => ({
+      ...prev,
+      sizes: prev.sizes.includes(size)
+        ? prev.sizes.filter((s) => s !== size)
+        : [...prev.sizes, size]
+    }))
+  }
+
+  const toggleFlag = (flag: string) => {
+    setForm((prev) => ({
+      ...prev,
+      flags: prev.flags.includes(flag)
+        ? prev.flags.filter((f) => f !== flag)
+        : [...prev.flags, flag]
+    }))
+  }
+
+  const handleImageUpload = async (file: File | undefined) => {
+    if (!file) return
+    setSaveStatus(null)
+    setUploading(true)
+    try {
+      const dataUrl = await fileToOptimizedImage(file)
+      updateField('imageUrl', dataUrl)
+    } catch (err) {
+      setSaveStatus({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Could not read image file'
+      })
+    } finally {
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
 
   const handleSave = async () => {
     setSaveStatus(null)
+    const name = form.name.trim()
+    const sku = form.sku.trim()
+    const price = Number(form.price)
+    const stock = Number(form.stock || 0)
+    const originalPrice = form.originalPrice.trim() ? Number(form.originalPrice) : null
+
+    if (!name) {
+      setSaveStatus({ ok: false, msg: 'Product name is required' })
+      return
+    }
+    if (!sku) {
+      setSaveStatus({ ok: false, msg: 'SKU is required' })
+      return
+    }
+    if (form.price.trim() === '' || Number.isNaN(price) || price < 0) {
+      setSaveStatus({ ok: false, msg: 'Enter a valid selling price' })
+      return
+    }
+    if (originalPrice !== null && (Number.isNaN(originalPrice) || originalPrice < price)) {
+      setSaveStatus({ ok: false, msg: 'Original price must be greater than or equal to selling price' })
+      return
+    }
+    if (Number.isNaN(stock) || stock < 0 || !Number.isInteger(stock)) {
+      setSaveStatus({ ok: false, msg: 'Stock must be a whole number of 0 or more' })
+      return
+    }
+    if (form.sizes.length === 0) {
+      setSaveStatus({ ok: false, msg: 'Select at least one size' })
+      return
+    }
+
     setSaving(true)
     try {
-      await createProduct({
-        sku: form.sku,
-        name: form.name,
-        slug: form.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'product',
-        description: form.description || undefined,
-        basePrice: parseFloat(form.price) || 0,
-        originalPrice: form.originalPrice ? parseFloat(form.originalPrice) : undefined,
-        stock: parseInt(form.stock) || 0,
-        sizes: ['S', 'M', 'L', 'XL'],
-        color: form.color || undefined,
-        imageUrl: form.imageUrl || undefined,
-        images: [],
-        model3dUrl: form.model3dUrl || undefined,
+      const payload = {
+        sku,
+        name,
+        slug: buildProductSlug(name, sku),
+        description: form.description.trim() || undefined,
+        category: form.category,
+        color: form.color.trim() || undefined,
+        basePrice: price,
+        originalPrice,
+        stock,
+        flags: form.flags,
+        sizes: form.sizes,
+        imageUrl: form.imageUrl.trim() || undefined,
+        images: form.imageUrl.trim() ? [form.imageUrl.trim()] : [],
         isActive: true,
-        isFeatured: false,
-        isNewArrival: false,
-        isTrending: false,
-      })
-      setSaveStatus({ ok: true, msg: 'Product saved successfully' })
-      setTimeout(() => { setAdminView('products'); onSave() }, 800)
+        isFeatured: form.flags.includes('Featured'),
+        isNewArrival: form.flags.includes('New Arrival'),
+        isTrending: form.flags.includes('Trending')
+      }
+      if (editing) {
+        await updateProduct(editing.id, payload)
+      } else {
+        await createProduct(payload)
+      }
+      setSaveStatus({ ok: true, msg: editing ? 'Product updated successfully' : 'Product created successfully' })
+      window.setTimeout(onSaved, 600)
     } catch (err) {
       setSaveStatus({ ok: false, msg: err instanceof Error ? err.message : 'Save failed' })
     } finally {
@@ -331,116 +688,435 @@ function AdminAddProduct({ editing, setAdminView, onBack, onSave }: { editing: {
 
   return (
     <div>
-      <button onClick={onBack} className="text-xs text-[#A1A1A1] flex items-center gap-1 mb-4">
+      <button
+        type="button"
+        onClick={onBack}
+        className="text-xs text-[#A1A1A1] hover:text-white flex items-center gap-1 mb-4"
+      >
         <ChevronRight className="w-4 h-4 rotate-180" /> Products
       </button>
-      <div className="flex justify-between items-center mb-4">
-        <h1 className="bebas text-[24px]">ADD / EDIT PRODUCT</h1>
-        <button onClick={handleSave} disabled={saving} className={`bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold ${saving ? 'opacity-60 cursor-not-allowed' : 'hover:bg-[#E4C284]'}`}>
-          {saving ? 'Saving…' : 'Save Product'}
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+        <h1 className="bebas text-[24px] tracking-wide">
+          {editing ? 'EDIT PRODUCT' : 'ADD NEW PRODUCT'}
+        </h1>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || uploading}
+          className={`bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold flex items-center gap-1 ${
+            saving || uploading ? 'opacity-60 cursor-not-allowed' : 'hover:bg-[#E4C284]'
+          }`}
+        >
+          <Check className="w-3.5 h-3.5" />
+          {saving ? 'Saving…' : editing ? 'Update Product' : 'Save Product'}
         </button>
       </div>
       {saveStatus && (
-        <div className={`mb-4 px-3 py-2 rounded text-xs font-medium ${
-          saveStatus.ok ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400' : 'bg-red-500/10 border border-red-500/20 text-red-400'
-        }`}>{saveStatus.msg}</div>
-      )}
-      <div className="grid lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 space-y-4">
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-xs tracking-[0.15em] mb-3">PRODUCT INFORMATION</h3>
-            <div className="space-y-3">
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Product Name</label>
-                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Textured Charcoal Overshirt" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">SKU</label>
-                <input value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} placeholder="FL-OS-014" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Category</label>
-                <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]">
-                  {['Casual Wear', 'Shirts', 'T-Shirts', 'Jeans & Trousers'].map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Description</label>
-                <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} placeholder="Structured heavyweight brushed-twill overshirt..." className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] text-[#A1A1A1]">Selling Price (INR)</label>
-                  <input value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="2499" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-                </div>
-                <div>
-                  <label className="text-[11px] text-[#A1A1A1]">Original Price (INR)</label>
-                  <input value={form.originalPrice} onChange={(e) => setForm({ ...form, originalPrice: e.target.value })} placeholder="2999" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-                </div>
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Stock Quantity</label>
-                <input value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} placeholder="18" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Colour</label>
-                <input value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} placeholder="Obsidian Charcoal" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">Hero Image URL</label>
-                <input value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} placeholder="https://cdn.com/product/hero.webp" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-              <div>
-                <label className="text-[11px] text-[#A1A1A1]">3D Model URL (.glb)</label>
-                <input value={form.model3dUrl} onChange={(e) => setForm({ ...form, model3dUrl: e.target.value })} placeholder="https://cdn.com/product/model.glb" className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]" />
-              </div>
-            </div>
-          </div>
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-xs tracking-[0.15em] mb-3">3D RENDER (OPTION B)</h3>
-            <p className="text-[10px] text-[#A1A1A1] mb-3">
-              Generate renders with the Blender pipeline (see <code className="text-[#C6A66B]">blender/README.md</code>), then paste the hero image URL and .glb model URL above.
-            </p>
-            <div className="border border-[#292929] bg-[#141414] p-3 rounded text-[10px] text-[#A1A1A1]">
-              Pipeline commands:<br />
-              <span className="text-white/60">npm run render:product -- --slug &lt;slug&gt;</span><br />
-              <span className="text-white/60">npm run render:all</span>
-            </div>
-          </div>
+        <div
+          className={`mb-4 px-3 py-2 rounded text-xs font-medium ${
+            saveStatus.ok
+              ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400'
+              : 'bg-red-500/10 border border-red-500/20 text-red-400'
+          }`}
+        >
+          {saveStatus.msg}
         </div>
-        <div className="space-y-4">
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-xs tracking-[0.15em] mb-3">PRODUCT MEDIA</h3>
-            <div className="border-2 border-dashed border-[#292929] bg-[#141414] p-6 text-center rounded">
-              <p className="text-xs text-[#A1A1A1] mb-3">Connect S3 / object storage to enable direct uploads.</p>
-              <p className="text-[10px] text-[#A1A1A1]">Use the Image URL fields above for now.</p>
+      )}
+
+      <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
+        {/* Left column — stacked form rows */}
+        <div className="space-y-5 min-w-0">
+          <section className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-xs tracking-[0.15em] mb-4">PRODUCT INFORMATION</h3>
+            <div className="space-y-4">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="product-name" className="text-[11px] text-[#A1A1A1]">
+                  Product Name
+                </label>
+                <input
+                  id="product-name"
+                  value={form.name}
+                  onChange={(e) => updateField('name', e.target.value)}
+                  placeholder="e.g. Textured Charcoal Overshirt"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-sku" className="text-[11px] text-[#A1A1A1]">
+                    SKU
+                  </label>
+                  <input
+                    id="product-sku"
+                    value={form.sku}
+                    onChange={(e) => updateField('sku', e.target.value)}
+                    placeholder="FL-OS-014"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-category" className="text-[11px] text-[#A1A1A1]">
+                    Category
+                  </label>
+                  <select
+                    id="product-category"
+                    value={form.category}
+                    onChange={(e) => updateField('category', e.target.value)}
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  >
+                    {categoryOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="product-description" className="text-[11px] text-[#A1A1A1]">
+                  Description
+                </label>
+                <textarea
+                  id="product-description"
+                  value={form.description}
+                  onChange={(e) => updateField('description', e.target.value)}
+                  rows={3}
+                  placeholder="Fabric, fit and styling details…"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-price" className="text-[11px] text-[#A1A1A1]">
+                    Selling Price (INR)
+                  </label>
+                  <input
+                    id="product-price"
+                    type="number"
+                    min={0}
+                    value={form.price}
+                    onChange={(e) => updateField('price', e.target.value)}
+                    placeholder="2499"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-original-price" className="text-[11px] text-[#A1A1A1]">
+                    Original Price (INR)
+                  </label>
+                  <input
+                    id="product-original-price"
+                    type="number"
+                    min={0}
+                    value={form.originalPrice}
+                    onChange={(e) => updateField('originalPrice', e.target.value)}
+                    placeholder="2999"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-stock" className="text-[11px] text-[#A1A1A1]">
+                    Stock Quantity
+                  </label>
+                  <input
+                    id="product-stock"
+                    type="number"
+                    min={0}
+                    value={form.stock}
+                    onChange={(e) => updateField('stock', e.target.value)}
+                    placeholder="18"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="product-color" className="text-[11px] text-[#A1A1A1]">
+                    Colour
+                  </label>
+                  <input
+                    id="product-color"
+                    value={form.color}
+                    onChange={(e) => updateField('color', e.target.value)}
+                    placeholder="Obsidian Charcoal"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div>
+                  <div className="text-[11px] text-[#A1A1A1] mb-2">Available Sizes</div>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_SIZES.map((size) => {
+                      const active = form.sizes.includes(size)
+                      return (
+                        <button
+                          key={size}
+                          type="button"
+                          onClick={() => toggleSize(size)}
+                          aria-pressed={active}
+                          className={`w-11 h-9 border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-white text-black border-white'
+                              : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/30'
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#A1A1A1] mb-2">Tags / Flags</div>
+                  <div className="flex flex-wrap gap-2">
+                    {FLAG_OPTIONS.map((flag) => {
+                      const active = form.flags.includes(flag)
+                      return (
+                        <button
+                          key={flag}
+                          type="button"
+                          onClick={() => toggleFlag(flag)}
+                          aria-pressed={active}
+                          className={`px-3 h-9 border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                              : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/30'
+                          }`}
+                        >
+                          {flag}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
+          </section>
+        </div>
+
+        {/* Right column — product image */}
+        <div className="space-y-5">
+          <section className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-xs tracking-[0.15em] mb-4">PRODUCT IMAGE</h3>
+
+            <div className="aspect-square bg-[#141414] border border-dashed border-[#292929] overflow-hidden flex items-center justify-center">
+              {form.imageUrl ? (
+                <img
+                  src={form.imageUrl}
+                  alt="Product preview"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="text-center px-4">
+                  <Upload className="w-6 h-6 mx-auto text-[#A1A1A1] mb-2" />
+                  <div className="text-[11px] text-[#A1A1A1]">No image selected yet</div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label
+                  htmlFor="product-image-upload"
+                  className={`w-full flex items-center justify-center gap-2 border border-[#292929] bg-[#141414] px-4 py-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-[#C6A66B] ${
+                    uploading ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploading ? 'Processing image…' : form.imageUrl ? 'Replace Image' : 'Upload Product Image'}
+                </label>
+                <input
+                  ref={fileInputRef}
+                  id="product-image-upload"
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(e) => handleImageUpload(e.target.files?.[0])}
+                />
+                <p className="text-[10px] text-[#A1A1A1]/70 mt-2">
+                  JPG, PNG or WebP up to 8 MB. The image is resized to 1200px and saved with the product.
+                </p>
+              </div>
+
+              {form.imageUrl ? (
+                <button
+                  type="button"
+                  onClick={() => updateField('imageUrl', '')}
+                  className="w-full border border-[#292929] px-3 py-2 text-[11px] text-[#A1A1A1] hover:text-red-400 hover:border-red-500/40"
+                >
+                  Remove Image
+                </button>
+              ) : null}
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="product-image-url" className="text-[11px] text-[#A1A1A1]">
+                  Or paste an image URL
+                </label>
+                <input
+                  id="product-image-url"
+                  value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
+                  onChange={(e) => updateField('imageUrl', e.target.value)}
+                  placeholder="https://cdn.com/product/hero.webp"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+                {form.imageUrl.startsWith('data:') && (
+                  <span className="text-[10px] text-emerald-400 mt-1">
+                    Uploaded image is attached. Paste a URL to replace it.
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
         </div>
       </div>
     </div>
   )
 }
 
+/* ---------------------------------------------------------------- Inventory */
+
 function AdminInventory() {
+  const [products, setProducts] = useState<Product[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [updatingId, setUpdatingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchProducts({ featured: false })
+        if (mounted) setProducts(data.products ?? [])
+      } catch (err) {
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load inventory')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const adjustStock = async (product: Product, delta: number) => {
+    const nextStock = Math.max(0, product.stock + delta)
+    if (nextStock === product.stock) return
+    setError(null)
+    setUpdatingId(product.id)
+    try {
+      await updateProduct(product.id, { stock: nextStock })
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? { ...p, stock: nextStock } : p))
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update stock')
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const totalUnits = products.reduce((sum, p) => sum + p.stock, 0)
+  const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 5)
+  const outOfStock = products.filter((p) => p.stock === 0)
+
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">INVENTORY MANAGEMENT</h1>
-      <p className="text-xs text-[#A1A1A1]">Real-Time Stock Ledger</p>
-      <div className="grid grid-cols-3 gap-3 mt-4">
-        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-4"><div className="text-[11px] text-[#A1A1A1]">Overall Units</div><div className="text-xl font-bold">1,248</div></div>
-        <div className="bg-amber-500/10 border border-amber-500/20 p-4"><div className="text-[11px] text-amber-400">Low-Stock Alerts</div><div className="text-xl font-bold text-amber-400">5 SKUs</div></div>
-        <div className="bg-red-500/10 border border-red-500/20 p-4"><div className="text-[11px] text-red-400">Out of Stock</div><div className="text-xl font-bold text-red-400">2 SKUs</div></div>
+      <p className="text-xs text-[#A1A1A1]">Live stock ledger from the product catalogue</p>
+      {error && (
+        <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
+          {error}
+        </div>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-4">
+          <div className="text-[11px] text-[#A1A1A1]">Overall Units</div>
+          <div className="text-xl font-bold">{totalUnits}</div>
+        </div>
+        <div className="bg-amber-500/10 border border-amber-500/20 p-4">
+          <div className="text-[11px] text-amber-400">Low-Stock Alerts</div>
+          <div className="text-xl font-bold text-amber-400">{lowStock.length} SKUs</div>
+        </div>
+        <div className="bg-red-500/10 border border-red-500/20 p-4">
+          <div className="text-[11px] text-red-400">Out of Stock</div>
+          <div className="text-xl font-bold text-red-400">{outOfStock.length} SKUs</div>
+        </div>
       </div>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[700px]">
-          <thead className="bg-[#141414] text-[#A1A1A1]"><tr><th className="text-left p-3">Product</th><th>Colour</th><th>S</th><th>M</th><th>L</th><th>XL</th><th>Status</th><th>Adjust</th></tr></thead>
+        <table className="w-full text-xs min-w-[720px]">
+          <thead className="bg-[#141414] text-[#A1A1A1]">
+            <tr>
+              <th className="text-left p-3">Product</th>
+              <th>SKU</th>
+              <th>Colour</th>
+              <th>Stock</th>
+              <th>Status</th>
+              <th>Adjust</th>
+            </tr>
+          </thead>
           <tbody>
-            <tr className="border-t border-[#1C1C1C]"><td className="p-3">Textured Charcoal Overshirt</td><td className="text-center">Charcoal</td><td className="text-center">4</td><td className="text-center">8</td><td className="text-center text-amber-400 font-bold">2</td><td className="text-center">4</td><td className="text-center"><span className="bg-amber-500/20 text-amber-400 px-2 py-1">Low (L)</span></td><td className="text-center"><button className="bg-white text-black px-2 py-1">+/- Stock</button></td></tr>
-            <tr className="border-t border-[#1C1C1C]"><td className="p-3">Mandarin Linen Shirt</td><td className="text-center">Warm Stone</td><td className="text-center">6</td><td className="text-center">9</td><td className="text-center">6</td><td className="text-center">3</td><td className="text-center"><span className="bg-emerald-500/20 text-emerald-400 px-2 py-1">Healthy</span></td><td className="text-center"><button className="bg-white text-black px-2 py-1">+/- Stock</button></td></tr>
-            <tr className="border-t border-[#1C1C1C]"><td className="p-3">Tailored Pleated Trousers</td><td className="text-center">Obsidian</td><td className="text-center">0</td><td className="text-center">0</td><td className="text-center">0</td><td className="text-center">0</td><td className="text-center"><span className="bg-red-500/20 text-red-400 px-2 py-1">Out of Stock</span></td><td className="text-center"><button className="bg-[#C6A66B] text-black px-2 py-1">Restock</button></td></tr>
+            {loading ? (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-[#A1A1A1]">
+                  Loading inventory…
+                </td>
+              </tr>
+            ) : products.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-[#A1A1A1]">
+                  No products in the catalogue.
+                </td>
+              </tr>
+            ) : (
+              products.map((p) => {
+                const status = p.stock === 0 ? 'Out of Stock' : p.stock <= 5 ? 'Low' : 'Healthy'
+                const badge =
+                  p.stock === 0
+                    ? 'bg-red-500/20 text-red-400'
+                    : p.stock <= 5
+                      ? 'bg-amber-500/20 text-amber-400'
+                      : 'bg-emerald-500/20 text-emerald-400'
+                return (
+                  <tr key={p.id} className="border-t border-[#1C1C1C]">
+                    <td className="p-3">{p.name}</td>
+                    <td className="text-center">{p.sku}</td>
+                    <td className="text-center">{p.color || '—'}</td>
+                    <td className="text-center font-semibold">{p.stock}</td>
+                    <td className="text-center">
+                      <span className={`px-2 py-1 ${badge}`}>{status}</span>
+                    </td>
+                    <td className="text-center">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => adjustStock(p, -1)}
+                          disabled={updatingId === p.id || p.stock === 0}
+                          aria-label={`Decrease stock for ${p.name}`}
+                          className="w-7 h-7 border border-[#292929] hover:border-white/40 disabled:opacity-30 inline-flex items-center justify-center"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => adjustStock(p, 1)}
+                          disabled={updatingId === p.id}
+                          aria-label={`Increase stock for ${p.name}`}
+                          className="w-7 h-7 border border-[#292929] hover:border-white/40 disabled:opacity-30 inline-flex items-center justify-center"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })
+            )}
           </tbody>
         </table>
       </div>
@@ -448,34 +1124,123 @@ function AdminInventory() {
   )
 }
 
+/* ---------------------------------------------------------------- Orders */
+
 function AdminOrders() {
-  const orders = [
-    { id: '#FL-2026-0843', customer: 'Arjun Karthik', payment: 'UPI · Paid', total: '₹4,057', status: 'Confirmed', statusColor: 'bg-amber-500/20 text-amber-400' },
-    { id: '#FL-2026-0842', customer: 'Praveen Raj', payment: 'COD · Pending', total: '₹2,499', status: 'Shipped', statusColor: 'bg-blue-500/20 text-blue-400' },
-    { id: '#FL-2026-0841', customer: 'Vignesh S.', payment: 'Online · Paid', total: '₹1,899', status: 'Delivered', statusColor: 'bg-emerald-500/20 text-emerald-400' }
-  ]
+  const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState('All')
+  const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchOrders({ limit: 100 })
+        if (mounted) setOrders(data.orders)
+      } catch (err) {
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load orders')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  if (selectedOrder) {
+    return <AdminOrderDetail order={selectedOrder} onBack={() => setSelectedOrder(null)} />
+  }
+
+  const statuses = ['confirmed', 'processing', 'shipped', 'delivered', 'cancelled']
+  const visible = orders.filter(
+    (o) => statusFilter === 'All' || (o.status || '').toLowerCase() === statusFilter.toLowerCase()
+  )
+  const countFor = (status: string) =>
+    status === 'All'
+      ? orders.length
+      : orders.filter((o) => (o.status || '').toLowerCase() === status.toLowerCase()).length
+
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">ORDER MANAGEMENT</h1>
-      <div className="flex gap-2 mt-3 overflow-x-auto">
-        {['All', 'Pending (14)', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((s) => (
-          <button key={s} className="whitespace-nowrap px-3 py-1.5 text-xs border bg-[#0F0F0F] border-[#1C1C1C] text-[#A1A1A1]">{s}</button>
+      {error && (
+        <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
+          {error}
+        </div>
+      )}
+      <div className="flex gap-2 mt-3 overflow-x-auto pb-1">
+        {['All', ...statuses].map((s) => (
+          <button
+            key={s}
+            type="button"
+            onClick={() => setStatusFilter(s)}
+            className={`whitespace-nowrap px-3 py-1.5 text-xs border capitalize ${
+              statusFilter === s
+                ? 'bg-white text-black border-white'
+                : 'bg-[#0F0F0F] border-[#1C1C1C] text-[#A1A1A1]'
+            }`}
+          >
+            {s} ({countFor(s)})
+          </button>
         ))}
       </div>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[700px]">
-          <thead className="bg-[#141414] text-[#A1A1A1]"><tr><th className="text-left p-3">Order ID</th><th className="text-left">Customer</th><th className="text-left">Payment</th><th className="text-left">Total</th><th className="text-left">Status</th><th className="text-left">Details</th></tr></thead>
+        <table className="w-full text-xs min-w-[760px]">
+          <thead className="bg-[#141414] text-[#A1A1A1]">
+            <tr>
+              <th className="text-left p-3">Order ID</th>
+              <th className="text-left">Customer</th>
+              <th className="text-left">Payment</th>
+              <th className="text-left">Total</th>
+              <th className="text-left">Status</th>
+              <th className="text-left">Placed</th>
+              <th className="text-left">Details</th>
+            </tr>
+          </thead>
           <tbody>
-            {orders.map((o) => (
-              <tr key={o.id} className="border-t border-[#1C1C1C]">
-                <td className="p-3">{o.id}</td>
-                <td>{o.customer}</td>
-                <td>{o.payment}</td>
-                <td>{o.total}</td>
-                <td><span className={`px-2 py-1 text-[10px] rounded ${o.statusColor}`}>{o.status}</span></td>
-                <td><button className="bg-white text-black px-2 py-1">Manage</button></td>
+            {loading ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                  Loading orders…
+                </td>
               </tr>
-            ))}
+            ) : visible.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                  No orders found.
+                </td>
+              </tr>
+            ) : (
+              visible.map((o) => (
+                <tr key={o.id} className="border-t border-[#1C1C1C]">
+                  <td className="p-3">{o.id}</td>
+                  <td>{o.customerName}</td>
+                  <td>
+                    {o.paymentMethod}
+                    {o.paymentStatus ? ` · ${o.paymentStatus}` : ''}
+                  </td>
+                  <td>{formatINR(o.total)}</td>
+                  <td>
+                    <span className={`px-2 py-1 text-[10px] rounded capitalize ${statusClass(o.status)}`}>
+                      {o.status}
+                    </span>
+                  </td>
+                  <td>{formatDate(o.createdAt)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrder(o)}
+                      className="bg-white text-black px-2 py-1 hover:bg-[#E4C284]"
+                    >
+                      Manage
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -483,52 +1248,213 @@ function AdminOrders() {
   )
 }
 
-function AdminOrderDetail({ onBack }: { onBack: () => void }) {
+function AdminOrderDetail({ order, onBack }: { order: OrderRecord; onBack: () => void }) {
+  const items = order.items ?? []
   return (
     <div>
-      <button onClick={onBack} className="text-xs text-[#A1A1A1] flex items-center gap-1 mb-4">
+      <button
+        type="button"
+        onClick={onBack}
+        className="text-xs text-[#A1A1A1] hover:text-white flex items-center gap-1 mb-4"
+      >
         <ChevronRight className="w-4 h-4 rotate-180" /> Orders
       </button>
-      <div className="flex justify-between items-center">
-        <h1 className="bebas text-[24px]">ORDER #FL-2026-0843</h1>
-        <span className="bg-amber-500/20 text-amber-400 px-3 py-1 text-xs">Confirmed</span>
+      <div className="flex flex-wrap gap-3 justify-between items-center">
+        <h1 className="bebas text-[24px]">ORDER {order.id}</h1>
+        <span className={`px-3 py-1 text-xs capitalize rounded ${statusClass(order.status)}`}>
+          {order.status}
+        </span>
       </div>
       <div className="grid lg:grid-cols-3 gap-4 mt-4">
         <div className="lg:col-span-2 bg-[#0F0F0F] border border-[#1C1C1C] p-5">
           <h3 className="text-xs tracking-[0.15em] mb-3">ORDERED ITEMS</h3>
-          <div className="space-y-2">
-            <div className="flex justify-between bg-[#141414] border border-[#1C1C1C] p-3"><span className="text-xs">Textured Charcoal Overshirt · Size M · Charcoal · Qty 1</span><span className="text-xs font-semibold">₹2,499</span></div>
-            <div className="flex justify-between bg-[#141414] border border-[#1C1C1C] p-3"><span className="text-xs">Mandarin Linen Shirt · Size L · Stone · Qty 1</span><span className="text-xs font-semibold">₹1,899</span></div>
-            <div className="flex justify-between font-bold border-t border-[#1C1C1C] pt-3 text-sm"><span>Total Amount</span><span>₹4,057</span></div>
+          {items.length === 0 ? (
+            <p className="text-xs text-[#A1A1A1]">
+              No line items were returned for this order.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {items.map((item, idx) => (
+                <div
+                  key={`${item.name}-${idx}`}
+                  className="flex justify-between gap-3 bg-[#141414] border border-[#1C1C1C] p-3"
+                >
+                  <span className="text-xs">
+                    {item.name}
+                    {item.size ? ` · Size ${item.size}` : ''} · Qty {item.qty}
+                  </span>
+                  <span className="text-xs font-semibold">
+                    {formatINR(item.price * item.qty)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-4 space-y-1.5 text-xs border-t border-[#1C1C1C] pt-3">
+            <div className="flex justify-between text-[#A1A1A1]">
+              <span>Subtotal</span>
+              <span>{formatINR(order.subtotal)}</span>
+            </div>
+            <div className="flex justify-between text-[#A1A1A1]">
+              <span>Discount</span>
+              <span>-{formatINR(order.discount)}</span>
+            </div>
+            <div className="flex justify-between text-[#A1A1A1]">
+              <span>Delivery</span>
+              <span>{formatINR(order.delivery)}</span>
+            </div>
+            <div className="flex justify-between font-bold text-sm pt-1">
+              <span>Total Amount</span>
+              <span>{formatINR(order.total)}</span>
+            </div>
           </div>
         </div>
         <div className="space-y-4">
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5"><h3 className="text-xs tracking-[0.15em] mb-2">CUSTOMER DETAILS</h3><div className="text-xs leading-relaxed">Arjun Karthik<br/>+91 98421 00412<br/>14, Main Bazaar Road, Sendurai, Tamil Nadu 621714</div></div>
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5"><h3 className="text-xs tracking-[0.15em] mb-2">PAYMENT STATUS</h3><div className="text-xs">Paid via UPI<br/><span className="text-[#A1A1A1]">Ref: UPI-88492014</span></div></div>
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-xs tracking-[0.15em] mb-2">CUSTOMER DETAILS</h3>
+            <div className="text-xs leading-relaxed">
+              {order.customerName}
+              <br />
+              {order.phone}
+              {order.email ? (
+                <>
+                  <br />
+                  {order.email}
+                </>
+              ) : null}
+              {order.city ? (
+                <>
+                  <br />
+                  {order.city}
+                </>
+              ) : null}
+              {order.address ? (
+                <>
+                  <br />
+                  {order.address}
+                </>
+              ) : null}
+            </div>
+          </div>
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+            <h3 className="text-xs tracking-[0.15em] mb-2">PAYMENT</h3>
+            <div className="text-xs">
+              {order.paymentMethod}
+              {order.paymentStatus ? ` · ${order.paymentStatus}` : ''}
+              <br />
+              <span className="text-[#A1A1A1]">Placed {formatDate(order.createdAt)}</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   )
 }
 
+/* ---------------------------------------------------------------- Customers */
+
 function AdminCustomers() {
-  const customers = [
-    { name: 'Arjun Karthik', contact: '+91 98421 00412', loc: 'Sendurai', orders: 6, total: '₹14,820', last: 'Today' },
-    { name: 'Praveen Raj', contact: '+91 97890 11204', loc: 'Ariyalur', orders: 3, total: '₹7,290', last: '2 days ago' },
-    { name: 'Vignesh S.', contact: '+91 94431 88712', loc: 'Sendurai', orders: 2, total: '₹4,198', last: '5 days ago' }
-  ]
+  const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchOrders({ limit: 100 })
+        if (mounted) setOrders(data.orders)
+      } catch (err) {
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load customers')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const customers = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; contact: string; email: string; city: string; orders: number; total: number; last: string }
+    >()
+    for (const order of orders) {
+      const key = (order.email || order.phone || order.customerName || '').toLowerCase()
+      if (!key) continue
+      const existing = map.get(key)
+      if (existing) {
+        existing.orders += 1
+        existing.total += order.total || 0
+        if (new Date(order.createdAt).getTime() > new Date(existing.last).getTime()) {
+          existing.last = order.createdAt
+        }
+      } else {
+        map.set(key, {
+          name: order.customerName || '—',
+          contact: order.phone || '—',
+          email: order.email || '—',
+          city: order.city || '—',
+          orders: 1,
+          total: order.total || 0,
+          last: order.createdAt
+        })
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.last).getTime() - new Date(a.last).getTime()
+    )
+  }, [orders])
+
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">CUSTOMER MANAGEMENT</h1>
+      <p className="text-xs text-[#A1A1A1]">Customers derived from live store orders</p>
+      {error && (
+        <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
+          {error}
+        </div>
+      )}
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[700px]">
-          <thead className="bg-[#141414] text-[#A1A1A1]"><tr><th className="text-left p-3">Customer</th><th className="text-left">Contact</th><th className="text-left">Location</th><th className="text-left">Orders</th><th className="text-left">Total Purchases</th><th className="text-left">Last Activity</th></tr></thead>
+        <table className="w-full text-xs min-w-[760px]">
+          <thead className="bg-[#141414] text-[#A1A1A1]">
+            <tr>
+              <th className="text-left p-3">Customer</th>
+              <th className="text-left">Contact</th>
+              <th className="text-left">Email</th>
+              <th className="text-left">City</th>
+              <th className="text-left">Orders</th>
+              <th className="text-left">Total Purchases</th>
+              <th className="text-left">Last Order</th>
+            </tr>
+          </thead>
           <tbody>
-            {customers.map((c) => (
-              <tr key={c.name} className="border-t border-[#1C1C1C]">
-                <td className="p-3">{c.name}</td><td>{c.contact}</td><td>{c.loc}</td><td>{c.orders}</td><td>{c.total}</td><td>{c.last}</td>
+            {loading ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                  Loading customers…
+                </td>
               </tr>
-            ))}
+            ) : customers.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                  No customer orders yet.
+                </td>
+              </tr>
+            ) : (
+              customers.map((c) => (
+                <tr key={`${c.contact}-${c.email}`} className="border-t border-[#1C1C1C]">
+                  <td className="p-3">{c.name}</td>
+                  <td>{c.contact}</td>
+                  <td>{c.email}</td>
+                  <td>{c.city}</td>
+                  <td>{c.orders}</td>
+                  <td>{formatINR(c.total)}</td>
+                  <td>{formatDate(c.last)}</td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -536,53 +1462,92 @@ function AdminCustomers() {
   )
 }
 
+/* ---------------------------------------------------------------- Categories */
+
 function AdminCategories() {
+  const [products, setProducts] = useState<Product[]>([])
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchProducts({ featured: false })
+        if (mounted) setProducts(data.products ?? [])
+      } catch {
+        /* leave empty */
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const categories = useMemo(() => {
+    const names = [...CATEGORY_OPTIONS] as string[]
+    for (const name of getProductCategories(products)) {
+      if (name !== 'All' && !names.some((n) => normalizeCategory(n) === normalizeCategory(name))) {
+        names.push(name)
+      }
+    }
+    return names.map((name) => ({
+      name,
+      count: products.filter(
+        (p) => normalizeCategory(p.category) === normalizeCategory(name)
+      ).length
+    }))
+  }, [products])
+
   return (
     <div>
-      <div className="flex justify-between items-center">
+      <div>
         <h1 className="bebas text-[24px] tracking-wide">CATEGORY MANAGEMENT</h1>
-        <button className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold flex items-center gap-1"><Plus className="w-4 h-4" /> Create Category</button>
+        <p className="text-xs text-[#A1A1A1]">
+          Category counts are calculated from the live catalogue. Category records live in Neon
+          (public.categories).
+        </p>
       </div>
-      <div className="grid md:grid-cols-2 gap-4 mt-4">
-        {[
-          { n: 'Casual Wear', c: 14 },
-          { n: 'Shirts', c: 18 },
-          { n: 'T-Shirts', c: 12 },
-          { n: 'Jeans & Trousers', c: 16 }
-        ].map((cat) => (
-          <div key={cat.n} className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 flex justify-between items-center">
-            <div>
-              <div className="text-sm font-semibold">{cat.n}</div>
-              <div className="text-xs text-[#A1A1A1]">Visible · {cat.c} Products</div>
+      {loading ? (
+        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading categories…</div>
+      ) : (
+        <div className="grid md:grid-cols-2 gap-4 mt-4">
+          {categories.map((cat) => (
+            <div
+              key={cat.name}
+              className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 flex justify-between items-center"
+            >
+              <div>
+                <div className="text-sm font-semibold">{cat.name}</div>
+                <div className="text-xs text-[#A1A1A1]">
+                  {cat.count} {cat.count === 1 ? 'Product' : 'Products'}
+                </div>
+              </div>
+              <span className="text-[10px] tracking-[0.12em] text-[#C6A66B] border border-[#C6A66B]/30 px-2 py-1">
+                NEON
+              </span>
             </div>
-            <div className="flex gap-1">
-              <button className="bg-white text-black px-3 py-1 text-xs">Edit</button>
-              <button className="bg-[#1C1C1C] border border-[#292929] px-3 py-1 text-xs">Delete</button>
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
+
+/* ---------------------------------------------------------------- Offers / Analytics */
 
 function AdminOffers() {
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">OFFERS & PROMOTIONS</h1>
-      <p className="text-xs text-[#A1A1A1] mt-1 mb-6">Create and manage coupon codes and customer segments.</p>
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="text-[11px] text-[#A1A1A1] block mb-1">Coupon Code</label>
-            <input defaultValue="VIPGOLD10" className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none" />
-          </div>
-          <div>
-            <label className="text-[11px] text-[#A1A1A1] block mb-1">Discount</label>
-            <input defaultValue="10%" className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none" />
-          </div>
-        </div>
-        <button className="mt-4 bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold">Create Coupon</button>
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-6 rounded-lg mt-4 max-w-[640px]">
+        <div className="text-sm font-medium">Coupon management is not connected yet.</div>
+        <p className="text-xs text-[#A1A1A1] leading-relaxed mt-2">
+          Checkout currently applies the <span className="text-[#C6A66B]">FIRST10</span> 10% discount
+          automatically. The Neon <code>coupons</code> table is ready, but no admin API for creating or
+          editing coupons has been wired yet, so no editable coupon fields are shown here.
+        </p>
       </div>
     </div>
   )
@@ -592,42 +1557,136 @@ function AdminAnalytics() {
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">ANALYTICS</h1>
-      <p className="text-xs text-[#A1A1A1] mt-1">Traffic, conversion, and top-selling products.</p>
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-4 h-[200px] flex items-center justify-center text-[#A1A1A1] text-sm">Connect analytics (Plausible/GA4) for real data.</div>
-    </div>
-  )
-}
-
-function AdminSettings() {
-  return (
-    <div>
-      <h1 className="bebas text-[24px] tracking-wide">SETTINGS</h1>
-      <p className="text-xs text-[#A1A1A1] mt-1">Store configuration, email, and integrations.</p>
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-4 space-y-4">
-        <div>
-          <label className="text-[11px] text-[#A1A1A1] block mb-1">Store Email</label>
-          <input defaultValue="orders@firstlook.in" className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none" />
-        </div>
-        <div>
-          <label className="text-[11px] text-[#A1A1A1] block mb-1">WhatsApp Number</label>
-          <input defaultValue="+91 XXXXX XXXXX" className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none" />
-        </div>
-        <div>
-          <label className="text-[11px] text-[#A1A1A1] block mb-1">Logo Image URL (landing header)</label>
-          <input
-            defaultValue=""
-            placeholder="https://cdn.com/logo.svg"
-            className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-sm outline-none focus:border-[#C6A66B]"
-          />
-          <p className="text-[10px] text-[#A1A1A1]/60 mt-1">Enter a public image URL for the FL logo mark shown in the landing header.</p>
-        </div>
-        <button className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold">Save Settings</button>
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-6 rounded-lg mt-4 max-w-[640px]">
+        <div className="text-sm font-medium">No analytics provider connected.</div>
+        <p className="text-xs text-[#A1A1A1] leading-relaxed mt-2">
+          Traffic, conversion and campaign charts will appear once an analytics provider (GA4 or
+          Plausible) is connected. Live revenue and order counts are available on the Overview page.
+        </p>
       </div>
     </div>
   )
 }
 
-// In Admin.tsx, AdminProducts/AdminAddProduct reference setAdminView which is not in scope here.
-// These are defined above using setAdminView from the parent via closure — but they're separate components.
-// To keep it working, AdminProducts/AdminAddProduct use a local setAdminView that doesn't exist.
-// Fix by accepting setAdminView as a prop. Let me wire it properly below.
+/* ---------------------------------------------------------------- Settings */
+
+function AdminSettings() {
+  const [logoUrl, setLogoUrl] = useState(() => getBrandLogoUrl())
+  const [saved, setSaved] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const handleLogoFile = async (file: File | undefined) => {
+    if (!file) return
+    setError(null)
+    setSaved(null)
+    setUploading(true)
+    try {
+      const dataUrl = await fileToOptimizedImage(file)
+      setLogoUrl(dataUrl)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read logo image')
+    } finally {
+      setUploading(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleSave = () => {
+    setBrandLogoUrl(logoUrl)
+    setSaved('Logo saved for this browser and applied across the storefront.')
+  }
+
+  const handleClear = () => {
+    setLogoUrl('')
+    setBrandLogoUrl('')
+    setSaved('Logo reset to the default FL mark.')
+  }
+
+  return (
+    <div>
+      <h1 className="bebas text-[24px] tracking-wide">SETTINGS</h1>
+      <p className="text-xs text-[#A1A1A1] mt-1">Store branding configuration</p>
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-4 max-w-[640px] space-y-4">
+        <div>
+          <div className="text-[11px] text-[#A1A1A1] mb-2">Logo Image (landing header, navbar & footer)</div>
+          <div className="flex items-center gap-4">
+            <div className="w-16 h-16 bg-[#141414] border border-[#292929] flex items-center justify-center overflow-hidden shrink-0">
+              {logoUrl ? (
+                <img src={logoUrl} alt="Logo preview" className="w-full h-full object-contain" />
+              ) : (
+                <span className="text-sm font-bold tracking-[0.12em]">FL</span>
+              )}
+            </div>
+            <div className="flex-1 space-y-2">
+              <label
+                htmlFor="logo-upload"
+                className={`inline-flex items-center gap-2 border border-[#292929] bg-[#141414] px-3 py-2 text-xs cursor-pointer hover:border-[#C6A66B] transition-colors ${
+                  uploading ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {uploading ? 'Processing…' : 'Upload Logo Image'}
+              </label>
+              <input
+                ref={fileRef}
+                id="logo-upload"
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={(e) => handleLogoFile(e.target.files?.[0])}
+              />
+              <input
+                value={logoUrl.startsWith('data:') ? '' : logoUrl}
+                onChange={(e) => {
+                  setLogoUrl(e.target.value)
+                  setSaved(null)
+                }}
+                placeholder="Or paste a public logo image URL"
+                aria-label="Logo image URL"
+                className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+              />
+            </div>
+          </div>
+          {error && <div className="text-xs text-red-400 mt-2">{error}</div>}
+          {saved && <div className="text-xs text-emerald-400 mt-2">{saved}</div>}
+          <div className="flex gap-2 mt-3">
+            <button
+              type="button"
+              onClick={handleSave}
+              className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284]"
+            >
+              Save Logo
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className="border border-[#292929] px-4 py-2 text-xs text-[#A1A1A1] hover:text-white"
+            >
+              Reset to FL Mark
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLogoUrl('https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=128&auto=format&fit=crop&q=80')
+                setSaved(null)
+              }}
+              className="border border-[#292929] px-4 py-2 text-xs text-[#A1A1A1] hover:text-white"
+            >
+              Use Sample URL
+            </button>
+          </div>
+          <p className="text-[10px] text-[#A1A1A1]/70 mt-3 leading-relaxed">
+            The logo preference is stored in this browser (localStorage) because the current API has no
+            persistent settings table. Store email, WhatsApp number, admin credentials and payment keys
+            are configured through Vercel environment variables, not in the admin UI.
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// Keep Trash2 referenced for future remove-image affordance if needed.
+void Trash2

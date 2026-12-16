@@ -126,17 +126,23 @@ export const RegisterSchema = z.object({
 })
 
 export const OrderItemSchema = z.object({
-  productId: z.string().uuid(),
+  productId: z.string().min(1),
   name: z.string().min(1),
   size: z.string().min(1),
   qty: z.number().int().positive().max(10),
   price: z.number().nonnegative()
 })
 
+/* Empty optional email inputs are treated as "not provided". */
+const optionalEmail = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().email().optional()
+)
+
 export const OrderSchema = z.object({
   customerName: z.string().min(1),
   phone: z.string().min(5),
-  email: z.string().email().optional(),
+  email: optionalEmail,
   address: z.string().min(1),
   city: z.string().min(1),
   pinCode: z.string().min(3),
@@ -149,21 +155,33 @@ export const OrderSchema = z.object({
   coupon: z.string().optional()
 })
 
+const ImageRefSchema = z
+  .string()
+  .refine(
+    (v) =>
+      v === '' ||
+      /^https?:\/\//i.test(v) ||
+      /^data:image\//i.test(v) ||
+      v.startsWith('/'),
+    'Must be an http(s) URL, image data URL, or site-relative path'
+  )
+
 export const ProductSchema = z.object({
-  sku: z.string().min(1),
+  sku: z.string().min(1).max(80),
   name: z.string().min(1).max(200),
-  slug: z.string().min(1),
-  description: z.string().optional(),
-  categoryId: z.string().uuid().optional(),
-  color: z.string().optional(),
+  slug: z.string().min(1).max(220),
+  description: z.string().max(5000).optional(),
+  category: z.string().max(100).optional(),
+  categoryId: z.string().uuid().nullable().optional(),
+  color: z.string().max(80).optional(),
   basePrice: z.number().nonnegative(),
-  originalPrice: z.number().nonnegative().optional(),
+  originalPrice: z.number().nonnegative().nullable().optional(),
   stock: z.number().int().nonnegative().default(0),
   flags: z.array(z.string()).default([]),
-  sizes: z.array(z.string()).default(['S', 'M', 'L', 'XL']),
-  imageUrl: z.string().url().optional(),
-  images: z.array(z.string().url()).default([]),
-  model3dUrl: z.string().url().optional(),
+  sizes: z.array(z.string().min(1)).default(['S', 'M', 'L', 'XL']),
+  imageUrl: ImageRefSchema.nullable().optional(),
+  images: z.array(ImageRefSchema).default([]),
+  model3dUrl: z.string().url().nullable().optional(),
   isActive: z.boolean().default(true),
   isFeatured: z.boolean().default(false),
   isNewArrival: z.boolean().default(false),
@@ -173,7 +191,7 @@ export const ProductSchema = z.object({
 export const ContactSchema = z.object({
   name: z.string().min(1),
   phone: z.string().min(5),
-  email: z.string().email().optional(),
+  email: optionalEmail,
   message: z.string().min(5).max(2000)
 })
 
