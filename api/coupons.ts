@@ -97,11 +97,11 @@ export default async function handler(
       if (neonConfigured()) {
         await query(
           `INSERT INTO public.coupons
-             (id, code, type, value, min_order, max_discount, starts_at, expires_at, is_active, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             (id, code, discount_type, discount_value, min_order, max_uses, expires_at, is_active, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
           [
             coupon.id, coupon.code, coupon.type, coupon.value, coupon.minOrder,
-            coupon.maxDiscount, coupon.startsAt, coupon.expiresAt, coupon.isActive, coupon.createdAt
+            coupon.maxDiscount, coupon.expiresAt, coupon.isActive, coupon.createdAt
           ]
         )
       } else {
@@ -129,15 +129,23 @@ export default async function handler(
     }
     try {
       if (neonConfigured()) {
+        const sets: string[] = []
+        const values: unknown[] = []
+        const push = (column: string, value: unknown) => {
+          values.push(value)
+          sets.push(`${column} = $${values.length}`)
+        }
+        if (validation.data.code !== undefined) push('code', validation.data.code)
+        if (validation.data.type !== undefined) push('discount_type', validation.data.type)
+        if (validation.data.value !== undefined) push('discount_value', validation.data.value)
+        if (validation.data.minOrder !== undefined) push('min_order', validation.data.minOrder)
+        if (validation.data.maxDiscount !== undefined) push('max_uses', validation.data.maxDiscount)
+        if (validation.data.expiresAt !== undefined) push('expires_at', validation.data.expiresAt)
+        if (validation.data.isActive !== undefined) push('is_active', validation.data.isActive)
+        values.push(id)
         await query(
-          `UPDATE public.coupons SET
-             code=$2, type=$3, value=$4, min_order=$5, max_discount=$6,
-             starts_at=$7, expires_at=$8, is_active=$9
-           WHERE id=$1`,
-          [id, validation.data.code, validation.data.type, validation.data.value,
-           validation.data.minOrder, validation.data.maxDiscount ?? null,
-           validation.data.startsAt ?? null, validation.data.expiresAt ?? null,
-           validation.data.isActive ?? true]
+          `UPDATE public.coupons SET ${sets.join(', ')} WHERE id = $${values.length}`,
+          values
         )
       } else {
         const idx = coupons.findIndex((c) => c.id === id)
@@ -184,8 +192,8 @@ export default async function handler(
 
 async function listCouponsNeon(): Promise<Coupon[]> {
   const rows = await query(
-    `SELECT id, code, type, value, min_order AS minOrder, max_discount AS maxDiscount,
-            starts_at AS startsAt, expires_at AS expiresAt, is_active AS isActive, created_at AS createdAt
+    `SELECT id, code, discount_type AS type, discount_value AS value, min_order AS minOrder,
+            max_uses AS maxDiscount, expires_at AS expiresAt, is_active AS isActive, created_at AS createdAt
      FROM public.coupons
      ORDER BY created_at DESC`
   )
@@ -196,7 +204,7 @@ async function listCouponsNeon(): Promise<Coupon[]> {
     value: Number(r.value ?? 0),
     minOrder: Number(r.minOrder ?? 0),
     maxDiscount: r.maxDiscount != null ? Number(r.maxDiscount) : null,
-    startsAt: r.startsAt != null ? String(r.startsAt) : null,
+    startsAt: null,
     expiresAt: r.expiresAt != null ? String(r.expiresAt) : null,
     isActive: Boolean(r.isActive),
     createdAt: String(r.createdAt ?? new Date().toISOString())
