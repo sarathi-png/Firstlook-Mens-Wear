@@ -33,7 +33,8 @@ export default async function handler(
 
   const admin = requireAdmin(req)
   if (!admin.ok) {
-    sendJson(res, admin.status, { error: admin.error })
+    const err = admin as { ok: false; status: number; error: string }
+    sendJson(res, err.status, { error: err.error })
     return
   }
 

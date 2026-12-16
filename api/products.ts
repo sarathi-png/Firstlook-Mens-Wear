@@ -67,7 +67,8 @@ export default async function productsHandler(
   /* ---- Mutations require admin ---- */
   const admin = requireAdmin(req)
   if (!admin.ok) {
-    sendJson(res, admin.status, { error: admin.error })
+    const err = admin as { ok: false; status: number; error: string }
+    sendJson(res, err.status, { error: err.error })
     return
   }
 
@@ -86,7 +87,8 @@ export default async function productsHandler(
     try {
       const validation = await validateBody(req, ProductSchema)
       if (!validation.ok) {
-        sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: 'Validation failed', details: err.errors })
         return
       }
       const body = validation.data
@@ -169,7 +171,8 @@ export async function contactHandler(
   if (req.method === 'GET') {
     const admin = requireAdmin(req)
     if (!admin.ok) {
-      sendJson(res, admin.status, { error: admin.error })
+      const err = admin as { ok: false; status: number; error: string }
+      sendJson(res, err.status, { error: err.error })
       return
     }
     if (neonConfigured()) {
@@ -195,7 +198,8 @@ export async function contactHandler(
   try {
     const validation = await validateBody(req, ContactSchema)
     if (!validation.ok) {
-      sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
     const body = validation.data

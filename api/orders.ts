@@ -91,7 +91,8 @@ export default async function handler(
   try {
     const validation = await validateBody(req, OrderSchema)
     if (!validation.ok) {
-      sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
     const body = validation.data

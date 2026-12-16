@@ -82,7 +82,8 @@ export default async function handler(
     if (body.action === 'admin_login') {
       const validation = await validateBody(req, AdminLoginSchema)
       if (!validation.ok) {
-        sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: 'Validation failed', details: err.errors })
         return
       }
       const { email, password } = validation.data
@@ -121,7 +122,8 @@ export default async function handler(
     if (body.action === 'register') {
       const validation = await validateBody(req, RegisterSchema)
       if (!validation.ok) {
-        sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: 'Validation failed', details: err.errors })
         return
       }
       const { email, password, full_name, phone } = validation.data
@@ -153,7 +155,8 @@ export default async function handler(
     if (body.action === 'login') {
       const validation = await validateBody(req, RegisterSchema)
       if (!validation.ok) {
-        sendJson(res, 400, { error: 'Validation failed', details: validation.errors })
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: 'Validation failed', details: err.errors })
         return
       }
       const { email, password } = validation.data
