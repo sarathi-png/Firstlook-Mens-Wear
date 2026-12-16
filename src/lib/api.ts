@@ -11,11 +11,13 @@ async function request(
 ): Promise<Response> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 15_000)
+  const token = getAuthToken()
   const res = await fetch(input, {
     ...init,
     signal: controller.signal,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.headers || {})
     }
   })
