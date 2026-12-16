@@ -1,8 +1,8 @@
 -- =============================================================================
-# First Look Menswear — Neon Seed Data
-# Run this in the Neon SQL Editor AFTER neon/schema.sql
-# https://console.neon.tech
-# =============================================================================
+-- First Look Menswear — Neon Seed Data
+-- Run this in the Neon SQL Editor AFTER neon/schema.sql
+-- https://console.neon.tech
+-- =============================================================================
 
 -- Helper to resolve category ids
 do $$
