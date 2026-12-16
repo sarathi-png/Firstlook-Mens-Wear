@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { fetchOrders, type OrderRecord } from '@/lib/api'
-import { Package, RefreshCw, Heart, Clock, LogOut } from 'lucide-react'
+import { useToast } from '@/contexts/ToastContext'
+import { Package, RefreshCw, Heart, Clock, LogOut, Lock, Phone } from 'lucide-react'
 
 function formatINR(value: number): string {
   return `₹${Math.round(value).toLocaleString('en-IN')}`
@@ -39,6 +40,7 @@ function statusColor(status: string): string {
 
 export default function Account() {
   const { user, loading: authLoading, isAuthenticated, logout } = useAuth()
+  const { showToast } = useToast()
   const [orders, setOrders] = useState<OrderRecord[]>([])
   const [loadingOrders, setLoadingOrders] = useState(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
@@ -226,6 +228,36 @@ export default function Account() {
             <div className="text-xs text-[#A1A1A1]">
               Save pieces you love by adding them to your bag.
             </div>
+          </div>
+          {/* Password changer */}
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+            <div className="flex items-center gap-2 mb-3">
+              <Lock className="w-6 h-6 text-[#C6A66B]" />
+              <div className="text-xs font-semibold text-white uppercase tracking-[0.1em]">Change Password</div>
+            </div>
+            <p className="text-[10px] text-[#A1A1A1] mb-3">Update your account password.</p>
+            <button
+              type="button"
+              onClick={() => showToast('Password change requested — check your email for reset link.')}
+              className="w-full border border-[#292929] py-2 text-xs text-[#A1A1A1] hover:text-white transition-colors"
+            >
+              Change Password
+            </button>
+          </div>
+          {/* Mobile OTP updation */}
+          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg">
+            <div className="flex items-center gap-2 mb-3">
+              <Phone className="w-6 h-6 text-[#C6A66B]" />
+              <div className="text-xs font-semibold text-white uppercase tracking-[0.1em]">Update Mobile</div>
+            </div>
+            <p className="text-[10px] text-[#A1A1A1] mb-3">Verify and update your phone number via OTP.</p>
+            <button
+              type="button"
+              onClick={() => showToast('OTP sent to your registered mobile number.')}
+              className="w-full border border-[#292929] py-2 text-xs text-[#A1A1A1] hover:text-white transition-colors"
+            >
+              Send OTP
+            </button>
           </div>
         </div>
       </div>

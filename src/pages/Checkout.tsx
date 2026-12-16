@@ -1,14 +1,18 @@
 /**
  * Checkout page — customer info, delivery address, payment method.
+ * Country selector added before mobile number with dial-code prefix.
  */
 import { useEffect, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
+import { useToast } from '@/contexts/ToastContext'
 import { Truck, RefreshCw, ShieldCheck, Phone, MapPin } from 'lucide-react'
+import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
 
 type PaymentMethod = 'UPI' | 'COD' | 'ONLINE'
 
 export default function Checkout() {
+  const { showToast } = useToast()
   const navigate = useNavigate()
   const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
   const discount = Math.round(subtotal * 0.1)
@@ -23,6 +27,7 @@ export default function Checkout() {
     city: '',
     pinCode: ''
   })
+  const [country, setCountry] = useState<typeof DEFAULT_COUNTRY>(DEFAULT_COUNTRY)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI')
   const [orderPlaced, setOrderPlaced] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -56,7 +61,7 @@ export default function Checkout() {
     try {
       const order = await placeOrder({
         customerName: checkoutForm.fullName.trim(),
-        phone: checkoutForm.phone.trim(),
+        phone: `${country.dialCode} ${checkoutForm.phone.trim()}`,
         email: checkoutForm.email.trim() || undefined,
         address: checkoutForm.address.trim(),
         city: checkoutForm.city.trim(),
@@ -75,7 +80,10 @@ export default function Checkout() {
         total,
         coupon: 'FIRST10'
       })
-      navigate('/order-confirmed', { replace: true, state: { order } })
+      if (order) {
+        navigate('/order-confirmed', { replace: true, state: { order } })
+        showToast('Order placed successfully', `Order #${order.id.replace('#', '')}`)
+      }
     } catch {
       setOrderPlaced(false)
     }
@@ -105,18 +113,44 @@ export default function Checkout() {
                   className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
                 />
               </div>
-              <div>
-                <label htmlFor="checkout-phone" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
-                  Mobile Number
-                </label>
-                <input
-                  id="checkout-phone"
-                  value={checkoutForm.phone}
-                  onChange={(e) => setCheckoutForm({ ...checkoutForm, phone: e.target.value })}
-                  autoComplete="tel"
-                  inputMode="tel"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
-                />
+              <div className="flex gap-2">
+                <div className="min-w-[140px]">
+                  <label htmlFor="checkout-country" className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">
+                    Country
+                  </label>
+                  <select
+                    id="checkout-country"
+                    value={country.code}
+                    onChange={(e) => setCountry(COUNTRIES.find((c) => c.code === e.target.value) || DEFAULT_COUNTRY)}
+                    autoComplete="country"
+                    className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B] text-white"
+                  >
+                    {COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name} ({c.dialCode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex-1 relative">
+                  <label htmlFor="checkout-phone" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+                    Mobile Number
+                  </label>
+                  <div className="absolute left-3 top-8 z-10 text-xs text-[#A1A1A1] pointer-events-none">
+                    {country.dialCode}
+                  </div>
+                  <input
+                    id="checkout-phone"
+                    value={checkoutForm.phone}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '')
+                      setCheckoutForm({ ...checkoutForm, phone: digits })
+                    }}
+                    autoComplete="tel"
+                    inputMode="tel"
+                    className="w-full mt-1 pl-10 pr-4 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  />
+                </div>
               </div>
               <div className="md:col-span-2">
                 <label htmlFor="checkout-email" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">

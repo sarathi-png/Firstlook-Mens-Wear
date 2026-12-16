@@ -7,10 +7,15 @@ import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import {
   createProduct,
+  createCoupon,
+  deleteCoupon,
   deleteProduct,
+  fetchCoupons,
   fetchOrders,
   fetchProducts,
+  updateCoupon,
   updateProduct,
+  type CouponRecord,
   type OrderRecord,
   type Product
 } from '@/lib/api'
@@ -1535,19 +1540,302 @@ function AdminCategories() {
   )
 }
 
-/* ---------------------------------------------------------------- Offers / Analytics */
+/* ---------------------------------------------------------------- Offers / Coupons */
 
 function AdminOffers() {
+  const [coupons, setCoupons] = useState<CouponRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [form, setForm] = useState<{
+    code: string
+    type: 'percentage' | 'fixed'
+    value: string
+    minOrder: string
+    maxDiscount: string
+    isActive: boolean
+  }>({
+    code: '',
+    type: 'percentage',
+    value: '',
+    minOrder: '',
+    maxDiscount: '',
+    isActive: true
+  })
+
+  const loadCoupons = async () => {
+    setError(null)
+    try {
+      const data = await fetchCoupons()
+      setCoupons(data.coupons)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load coupons')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      loadCoupons()
+    }, [])
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setSaved(null)
+    setSaving(true)
+    try {
+      const payload = {
+        code: form.code.trim().toUpperCase(),
+        type: form.type,
+        value: Number(form.value),
+        minOrder: form.minOrder ? Number(form.minOrder) : 0,
+        maxDiscount: form.maxDiscount ? Number(form.maxDiscount) : null,
+        isActive: form.isActive
+      }
+      if (editingId) {
+        await updateCoupon(editingId, payload)
+        setSaved('Coupon updated successfully.')
+      } else {
+        await createCoupon(payload)
+        setSaved('Coupon created successfully.')
+      }
+      setEditingId(null)
+      setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true })
+      await loadCoupons()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save coupon')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleEdit = (c: CouponRecord) => {
+    setEditingId(c.id)
+    setForm({
+      code: c.code,
+      type: c.type,
+      value: String(c.value),
+      minOrder: String(c.minOrder),
+      maxDiscount: c.maxDiscount != null ? String(c.maxDiscount) : '',
+      isActive: c.isActive
+    })
+  }
+
+  const handleCancelEdit = () => {
+    setEditingId(null)
+    setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true })
+    setError(null)
+    setSaved(null)
+  }
+
+  const handleToggle = async (c: CouponRecord) => {
+    try {
+      await updateCoupon(c.id, { isActive: !c.isActive })
+      await loadCoupons()
+      setSaved(`Coupon ${c.code} ${c.isActive ? 'paused' : 'activated'}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to toggle coupon')
+    }
+  }
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('Delete this coupon?')) return
+    try {
+      await deleteCoupon(id)
+      await loadCoupons()
+      setSaved('Coupon deleted.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete coupon')
+    }
+  }
+
+  if (loading) {
+    return (
+      <div>
+        <h1 className="bebas text-[24px] tracking-wide">OFFERS & PROMOTIONS</h1>
+        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading coupons…</div>
+      </div>
+    )
+  }
+
   return (
     <div>
-      <h1 className="bebas text-[24px] tracking-wide">OFFERS & PROMOTIONS</h1>
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-6 rounded-lg mt-4 max-w-[640px]">
-        <div className="text-sm font-medium">Coupon management is not connected yet.</div>
-        <p className="text-xs text-[#A1A1A1] leading-relaxed mt-2">
-          Checkout currently applies the <span className="text-[#C6A66B]">FIRST10</span> 10% discount
-          automatically. The Neon <code>coupons</code> table is ready, but no admin API for creating or
-          editing coupons has been wired yet, so no editable coupon fields are shown here.
-        </p>
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h1 className="bebas text-[24px] tracking-wide">OFFERS & PROMOTIONS</h1>
+          <p className="text-xs text-[#A1A1A1]">Create and manage discount codes for checkout.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => { setEditingId(null); setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }) }}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284]"
+        >
+          + Add Coupon
+        </button>
+      </div>
+
+      {editingId && (
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
+          <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Coupon' : 'Create Coupon'}</h2>
+          <form onSubmit={handleSave} className="space-y-3">
+            <div className="grid md:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Code</label>
+                <input
+                  value={form.code}
+                  onChange={(e) => setForm({ ...form, code: e.target.value })}
+                  placeholder="e.g. WELCOME10"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Type</label>
+                <select
+                  value={form.type}
+                  onChange={(e) => setForm({ ...form, type: e.target.value as 'percentage' | 'fixed' })}
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+                >
+                  <option value="percentage">Percentage (%)</option>
+                  <option value="fixed">Fixed Amount (₹)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Value</label>
+                <input
+                  type="number"
+                  value={form.value}
+                  onChange={(e) => setForm({ ...form, value: e.target.value })}
+                  placeholder="e.g. 10"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Min Order</label>
+                <input
+                  type="number"
+                  value={form.minOrder}
+                  onChange={(e) => setForm({ ...form, minOrder: e.target.value })}
+                  placeholder="0"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Max Discount</label>
+                <input
+                  type="number"
+                  value={form.maxDiscount}
+                  onChange={(e) => setForm({ ...form, maxDiscount: e.target.value })}
+                  placeholder="optional"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2 flex items-center gap-2">
+                <label className="text-[10px] text-[#A1A1A1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.isActive}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                    className="accent-[#C6A66B]"
+                  />
+                  Active
+                </label>
+              </div>
+            </div>
+            {error && <div className="text-xs text-red-400">{error}</div>}
+            {saved && <div className="text-xs text-emerald-400">{saved}</div>}
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 bg-[#C6A66B] text-black py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+              >
+                {saving ? 'Saving…' : editingId ? 'Update Coupon' : 'Create Coupon'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                className="px-3 py-2 text-xs text-[#A1A1A1] border border-[#292929] hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold">Active Coupons</h2>
+          {error && <span className="text-xs text-red-400">{error}</span>}
+        </div>
+        {coupons.length === 0 ? (
+          <div className="text-center py-6 text-xs text-[#A1A1A1]">
+            No coupons yet. Create your first discount code above.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {coupons.map((c) => (
+              <div
+                key={c.id}
+                className={`p-3 border rounded bg-[#141414] flex items-center justify-between gap-3 ${
+                  c.isActive ? 'border-[#292929]' : 'border-red-500/20'
+                }`}
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-xs font-bold text-white">{c.code}</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded ${c.type === 'percentage' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'}`}>
+                      {c.type === 'percentage' ? c.value + '%' : '₹' + c.value}
+                    </span>
+                    {c.isActive ? (
+                      <span className="text-[10px] text-emerald-400">● Active</span>
+                    ) : (
+                      <span className="text-[10px] text-red-400">● Paused</span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[#A1A1A1]">
+                    Min order ₹{c.minOrder}{c.maxDiscount != null ? ` · Max discount ₹${c.maxDiscount}` : ''}
+                  </div>
+                </div>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleEdit(c)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
+                    title="Edit"
+                  >
+                    <ChevronRight className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggle(c)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
+                    title={c.isActive ? 'Pause' : 'Activate'}
+                  >
+                    {c.isActive ? (
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 8.25c0-2.365-3-4.28-6-4.283-2.953 0-5.482 1.581-5.957 4.279M21 8.25v11.25c0 2.365-3 4.28-6 4.283-2.953 0-5.482-1.581-5.957-4.279M3.75 4.25v11.25c0 2.365 3 4.28 6 4.283 2.953 0 5.482-1.581 5.957-4.279M3.75 4.25V4c0-2.365 3-4.28 6-4.283 2.953 0 5.482 1.581 5.957 4.279" /></svg>
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(c.id)}
+                    className="p-1.5 text-[#A1A1A1] hover:text-red-400 transition-colors"
+                    title="Delete"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {saved && <div className="mt-3 text-xs text-emerald-400">{saved}</div>}
       </div>
     </div>
   )

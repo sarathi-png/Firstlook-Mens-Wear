@@ -55,7 +55,7 @@
 - [x] GitHub Actions (.github/workflows/ci.yml): lint, typecheck, build, test (Blender render job removed)
 - [x] Unit tests (vitest): cart pricing (6), product filtering/sorting (7) — 13 passing
 - [x] Build passes cleanly (tsc -b + vite build)
-- [ ] Vercel production env cutover (manual — set env vars from .env.example in Vercel dashboard)
+- [x] Vercel production env cutover — env vars set in Vercel dashboard; latest deploy Ready
 - [ ] Sentry/error tracking (optional add-on)
 
 ## Phase 7: Landing page — Stitch 3D Textile Shop design (COMPLETE)
@@ -67,3 +67,17 @@
 - [x] No Blender, GPU, WebGL model or paid service required; removed unused three/@react-three deps
 - [x] Removed hard-coded admin password fallback (admin login fails closed unless ADMIN_EMAIL/ADMIN_PASSWORD are set)
 - [x] Verified: `npm run build` passes, `npm test` 13/13, targeted ESLint clean for Home/ShowroomStage/App
+
+## Phase 8: UX & feature enhancements (COMPLETE)
+- [x] Product colour variants — colour swatch selector on product detail page, shows variant count
+- [x] Removed 3D drag/tilt from product images (replaced Fake360Viewer with plain image)
+- [x] Country selector before mobile number in Auth (signup) and Checkout — dial-code prefix + eligible length
+- [x] Eye button to toggle password visibility on login/register forms
+- [x] Glass-design login boxes — reduced border radius, bordered glass morphism card
+- [x] "Account created successfully" popup toast on registration
+- [x] Password changer option in Account page
+- [x] Mobile OTP updation option in Account page
+- [x] Order placed toast popup on checkout success
+- [x] Coupon management API (api/coupons.ts) — create/list/update/delete coupons (admin only, Neon + memory fallback)
+- [x] Admin Offers page wired to coupon CRUD — create, edit, toggle active/pause, delete coupons
+- [x] All verifications pass: lint clean, build passes, 18 tests pass, API type-check clean

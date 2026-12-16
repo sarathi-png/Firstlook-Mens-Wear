@@ -1,12 +1,12 @@
 /**
- * Product detail page — 360° tilt viewer, size/qty selection, buy controls.
+ * Product detail page — product image, colour variants, size/qty selection, buy controls.
+ * No 3D drag / tilt effect on the product image.
  */
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useProducts } from '@/hooks/useProducts'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
-import { Fake360Viewer } from '@/components/Fake360Viewer'
 import { ProductCard } from '@/components/ProductCard'
 import { ShoppingBag, Minus, Plus, Truck, RefreshCw, ShieldCheck } from 'lucide-react'
 import type { Product } from '@/lib/api'
@@ -19,6 +19,7 @@ export default function ProductDetail() {
   const { showToast } = useToast()
   const [selectedSize, setSelectedSize] = useState('M')
   const [qty, setQty] = useState(1)
+  const [selectedColor, setSelectedColor] = useState<string | null>(null)
 
   if (loading) {
     return (
@@ -43,10 +44,22 @@ export default function ProductDetail() {
     )
   }
 
+  const colourVariants = product.colorVariants?.length
+    ? product.colorVariants
+    : [{ id: product.id, name: product.name, color: product.color, image: product.image, stock: product.stock }]
+  const activeVariant =
+    colourVariants.find((v) => v.color === selectedColor) || colourVariants[0]
+  const activeColor = activeVariant.color
+  const activeImage = activeVariant.image || product.image
+  const activeStock = activeVariant.stock ?? product.stock
   const sizes = product.sizes?.length ? product.sizes : ['S', 'M', 'L', 'XL']
   const activeSize = sizes.includes(selectedSize) ? selectedSize : sizes[0]
-  const isOut = product.stock <= 0
-  const imageSrc = product.image || product.imageUrl || product.images?.[0] || ''
+  const isOut = activeStock <= 0
+
+  const handleColorPick = (color: string) => {
+    setSelectedColor(color)
+    setQty(1)
+  }
 
   const handleRelatedAdd = (p: Product) => {
     if (p.stock <= 0) return
@@ -67,13 +80,48 @@ export default function ProductDetail() {
         <span className="text-white">{product.name}</span>
       </nav>
       <div className="grid lg:grid-cols-2 gap-8">
-        {/* Interactive tilt viewer (single image, no Blender/GPU render) */}
+        {/* Product image (plain — no 3D drag / tilt) */}
         <div className="flex flex-col">
-          {imageSrc ? (
-            <Fake360Viewer src={imageSrc} alt={product.name} />
+          {activeImage ? (
+            <div className="w-full aspect-[4/5] bg-[#0F0F0F] border border-[#1C1C1C] overflow-hidden rounded-lg relative">
+              <img
+                src={activeImage}
+                alt={product.name}
+                className="w-full h-full object-cover"
+                loading="lazy"
+                draggable={false}
+              />
+            </div>
           ) : (
-            <div className="aspect-square bg-[#0F0F0F] border border-[#1C1C1C] flex items-center justify-center text-xs tracking-[0.15em] text-white/30">
+            <div className="aspect-[4/5] bg-[#0F0F0F] border border-[#1C1C1C] flex items-center justify-center text-xs tracking-[0.15em] text-white/30 rounded-lg">
               NO IMAGE AVAILABLE
+            </div>
+          )}
+          {colourVariants.length > 1 && (
+            <div className="mt-4">
+              <div className="text-xs tracking-[0.15em] text-[#A1A1A1] mb-2">Available Colours</div>
+              <div className="flex gap-2 flex-wrap">
+                {colourVariants.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => handleColorPick(v.color)}
+                    className={`w-10 h-10 rounded-full border-2 flex items-center justify-center ${activeColor === v.color ? 'ring-2 ring-[#C6A66B]' : ''}`}
+                    aria-label={`Select ${v.color}`}
+                    title={v.color}
+                    style={{ backgroundColor: variantColorBg(v.color) }}
+                  >
+                    {activeColor === v.color ? (
+                      <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                      </svg>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#A1A1A1] mt-1">
+                {colourVariants.length} colour variant{colourVariants.length === 1 ? '' : 's'} available
+              </div>
             </div>
           )}
         </div>
@@ -83,7 +131,7 @@ export default function ProductDetail() {
           <div className="flex items-center gap-2 text-[11px] flex-wrap">
             <span className="bg-[#C6A66B] text-black px-2 py-1 font-bold">SKU {product.sku}</span>
             <span className={`px-2 py-1 border text-[11px] ${isOut ? 'bg-red-500/10 border-red-500/20 text-red-400' : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'}`}>
-              {isOut ? 'Out of Stock' : `In Stock (${product.stock} Left)`}
+              {isOut ? 'Out of Stock' : `In Stock (${activeStock} Left)`}
             </span>
           </div>
           <h1 className="bebas text-[30px] leading-none tracking-wide mt-3">{product.name.toUpperCase()}</h1>
@@ -97,13 +145,11 @@ export default function ProductDetail() {
             <p className="text-sm text-[#A1A1A1] leading-relaxed mt-3">{product.description}</p>
           ) : null}
 
-          {product.color ? (
+          {colourVariants.length > 1 && (
             <div className="mt-5">
-              <div className="text-xs tracking-[0.15em] text-[#A1A1A1]">
-                Colour: <span className="text-white">{product.color}</span>
-              </div>
+              <div className="text-xs tracking-[0.15em] text-[#A1A1A1]">Colour: <span className="text-white">{activeColor}</span></div>
             </div>
-          ) : null}
+          )}
 
           <div className="mt-5">
             <div className="text-xs tracking-[0.15em] text-[#A1A1A1]">Select Size</div>
@@ -139,7 +185,7 @@ export default function ProductDetail() {
                 <span className="w-10 text-center text-sm">{qty}</span>
                 <button
                   type="button"
-                  onClick={() => setQty((q) => Math.min(product.stock || 10, q + 1))}
+                  onClick={() => setQty((q) => Math.min(activeStock || 10, q + 1))}
                   disabled={isOut}
                   aria-label="Increase quantity"
                   className="w-10 h-10 flex items-center justify-center hover:bg-[#1C1C1C] disabled:opacity-30"
@@ -147,7 +193,7 @@ export default function ProductDetail() {
                   <Plus className="w-4 h-4" />
                 </button>
               </div>
-              <span className="text-xs text-[#A1A1A1]">{product.stock} units available</span>
+              <span className="text-xs text-[#A1A1A1]">{activeStock} units available</span>
             </div>
           </div>
 
@@ -210,4 +256,26 @@ export default function ProductDetail() {
       </div>
     </section>
   )
+}
+
+/* Map colour names to simple hex swatches when no image swatch exists. */
+function variantColorBg(color: string): string {
+  const c = color.toLowerCase()
+  const map: Record<string, string> = {
+    blue: '#3b82f6',
+    black: '#0f0f0f',
+    white: '#ffffff',
+    red: '#ef4444',
+    green: '#22c55e',
+    navy: '#1e3a8a',
+    grey: '#6b7280',
+    gray: '#6b7280',
+    brown: '#a16207',
+    beige: '#e7d5c2',
+    pink: '#ec4899',
+    purple: '#a855f7',
+    orange: '#f97316',
+    yellow: '#eab308'
+  }
+  return map[c] || '#292929'
 }

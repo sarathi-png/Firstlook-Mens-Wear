@@ -35,6 +35,7 @@ export interface Product {
   image: string
   images: string[]
   color: string
+  colorVariants?: Array<{ id: string; name: string; color: string; image: string; stock: number }>
   stock: number
   sizes: string[]
   flags: string[]
@@ -411,3 +412,80 @@ export async function fetchHealth(): Promise<{
   const data = await res.json()
   return data
 }
+
+/* ---------------------------------------------------------------- Coupons (admin) */
+
+export interface CouponRecord {
+  id: string
+  code: string
+  type: 'percentage' | 'fixed'
+  value: number
+  minOrder: number
+  maxDiscount?: number | null
+  startsAt?: string | null
+  expiresAt?: string | null
+  isActive: boolean
+  createdAt: string
+}
+
+export interface CouponPayload {
+  code: string
+  type: 'percentage' | 'fixed'
+  value: number
+  minOrder?: number
+  maxDiscount?: number | null
+  startsAt?: string | null
+  expiresAt?: string | null
+  isActive?: boolean
+}
+
+export async function fetchCoupons(): Promise<{
+  coupons: CouponRecord[]
+  storage: string
+}> {
+  const res = await request('/api/coupons')
+  if (!res.ok) throw new Error('Failed to fetch coupons')
+  return res.json()
+}
+
+export async function createCoupon(payload: CouponPayload): Promise<{
+  coupon: CouponRecord
+  storage: string
+}> {
+  const res = await request('/api/coupons', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to create coupon')
+  }
+  return res.json()
+}
+
+export async function updateCoupon(
+  id: string,
+  payload: Partial<CouponPayload>
+): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/coupons?id=${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to update coupon')
+  }
+  return res.json()
+}
+
+export async function deleteCoupon(id: string): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/coupons?id=${id}`, {
+    method: 'DELETE'
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Failed to delete coupon')
+  }
+  return res.json()
+}
+
