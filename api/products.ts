@@ -2,7 +2,6 @@ import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
 import {
   sendJson,
-  readJsonBody,
   validateBody,
   ProductSchema,
   ContactSchema,
@@ -14,22 +13,9 @@ import {
   type ApiRequest
 } from './_utils.js'
 
-const supabaseConfigured = () =>
-  Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+import { pool, query } from './db.js'
 
-async function supabaseFetch(tablePath: string, init: RequestInit = {}): Promise<Response> {
-  const baseUrl = process.env.SUPABASE_URL!.replace(/\/$/, '')
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-  return fetch(`${baseUrl}/rest/v1/${tablePath}`, {
-    ...init,
-    headers: {
-      apikey: serviceKey,
-      Authorization: `Bearer ${serviceKey}`,
-      'Content-Type': 'application/json',
-      ...(init.headers || {})
-    }
-  })
-}
+const neonConfigured = () => Boolean(pool)
 
 /* =========================================================================
    PRODUCTS
@@ -49,16 +35,26 @@ export default async function productsHandler(
 
   if (req.method === 'GET') {
     const featured = req.headers['x-featured'] === 'true'
-    if (supabaseConfigured()) {
+    if (neonConfigured()) {
       try {
-        let url = 'products?select=*,product_variants(*)&order=created_at.desc'
-        if (featured) url += '&is_featured=eq.is_active'
-        const dbRes = await supabaseFetch(url)
-        if (dbRes.ok) {
-          const rows = await dbRes.json()
-          sendJson(res, 200, { products: rows, storage: 'supabase' })
-          return
+        let sql = `
+          SELECT p.*,
+                 COALESCE(json_agg(v.*) FILTER (WHERE v.id IS NOT NULL), '[]') AS product_variants
+          FROM public.products p
+          LEFT JOIN public.product_variants v ON v.product_id = p.id
+        `
+        const params: unknown[] = []
+        const where: string[] = []
+        if (featured) {
+          where.push('p.is_active = true AND p.is_featured = true')
+        } else {
+          where.push('p.is_active = true')
         }
+        sql += ` WHERE ${where.join(' AND ')} GROUP BY p.id ORDER BY p.created_at DESC`
+        const dbRes = await query(sql, params)
+        const rows = dbRes.rows
+        sendJson(res, 200, { products: rows, storage: 'neon' })
+        return
       } catch {
         /* fall through */
       }
@@ -95,43 +91,40 @@ export default async function productsHandler(
       }
       const body = validation.data
 
-      const payload = {
-        sku: body.sku,
-        name: body.name,
-        slug: body.slug,
-        description: body.description || null,
-        category_id: body.categoryId || null,
-        color: body.color || null,
-        base_price: body.basePrice,
-        original_price: body.originalPrice || null,
-        stock: body.stock,
-        sizes: body.sizes,
-        image_url: body.imageUrl || null,
-        images: body.images,
-        model_3d_url: body.model3dUrl || null,
-        is_active: body.isActive,
-        is_featured: body.isFeatured,
-        is_new_arrival: body.isNewArrival,
-        is_trending: body.isTrending
-      }
-
-      if (supabaseConfigured()) {
+      if (neonConfigured()) {
         try {
-          const dbRes = await supabaseFetch('products', {
-            method: 'POST',
-            headers: { Prefer: 'return=representation' },
-            body: JSON.stringify(payload)
-          })
-          if (dbRes.ok) {
-            const product = await dbRes.json()
-            const response = { product, storage: 'supabase' }
-            const bodyStr = JSON.stringify(response)
-            if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
-            sendJson(res, 201, response)
-            return
-          }
-          const errText = await dbRes.text()
-          sendJson(res, 502, { error: 'Failed to create product', details: errText })
+          const dbRes = await query(
+            `INSERT INTO public.products
+               (sku, name, slug, description, category_id, color, base_price, original_price,
+                stock, sizes, image_url, images, model_3d_url, is_active, is_featured,
+                is_new_arrival, is_trending)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             RETURNING *`,
+            [
+              body.sku,
+              body.name,
+              body.slug,
+              body.description || null,
+              body.categoryId || null,
+              body.color || null,
+              body.basePrice,
+              body.originalPrice || null,
+              body.stock,
+              body.sizes,
+              body.imageUrl || null,
+              body.images,
+              body.model3dUrl || null,
+              body.isActive,
+              body.isFeatured,
+              body.isNewArrival,
+              body.isTrending
+            ]
+          )
+          const product = dbRes.rows[0]
+          const response = { product, storage: 'neon' }
+          const bodyStr = JSON.stringify(response)
+          if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
+          sendJson(res, 201, response)
           return
         } catch {
           sendJson(res, 502, { error: 'Database unavailable' })
@@ -140,7 +133,7 @@ export default async function productsHandler(
       }
 
       const response = {
-        product: { id: crypto.randomUUID(), ...payload, created_at: new Date().toISOString() },
+        product: { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() },
         storage: 'memory'
       }
       const bodyStr = JSON.stringify(response)
@@ -178,13 +171,13 @@ export async function contactHandler(
       sendJson(res, admin.status, { error: admin.error })
       return
     }
-    if (supabaseConfigured()) {
+    if (neonConfigured()) {
       try {
-        const dbRes = await supabaseFetch('inquiries?select=*&order=created_at.desc&limit=50')
-        if (dbRes.ok) {
-          sendJson(res, 200, { inquiries: await dbRes.json() })
-          return
-        }
+        const dbRes = await query(
+          'SELECT * FROM public.inquiries ORDER BY created_at DESC LIMIT 50'
+        )
+        sendJson(res, 200, { inquiries: dbRes.rows })
+        return
       } catch {
         /* fall through */
       }
@@ -206,20 +199,12 @@ export async function contactHandler(
     }
     const body = validation.data
 
-    if (supabaseConfigured()) {
-      const dbRes = await supabaseFetch('inquiries', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: body.name.trim(),
-          phone: body.phone.trim(),
-          email: body.email || null,
-          message: body.message.trim()
-        })
-      })
-      if (!dbRes.ok) {
-        sendJson(res, 502, { error: 'Failed to store inquiry' })
-        return
-      }
+    if (neonConfigured()) {
+      await query(
+        `INSERT INTO public.inquiries (name, phone, email, message)
+         VALUES ($1, $2, $3, $4)`,
+        [body.name.trim(), body.phone.trim(), body.email || null, body.message.trim()]
+      )
     }
 
     sendJson(res, 201, {
@@ -238,10 +223,10 @@ export function healthHandler(_req: ApiRequest, res: ServerResponse): void {
   sendJson(res, 200, {
     status: 'ok',
     service: 'firstlook-menswear-api',
-    storage: supabaseConfigured() ? 'supabase' : 'memory',
+    storage: neonConfigured() ? 'neon' : 'memory',
     timestamp: new Date().toISOString(),
     env: {
-      supabase: Boolean(process.env.SUPABASE_URL),
+      neon: Boolean(process.env.DATABASE_URL),
       auth: Boolean(process.env.AUTH_SECRET),
       payments: Boolean(process.env.RAZORPAY_KEY_ID)
     }

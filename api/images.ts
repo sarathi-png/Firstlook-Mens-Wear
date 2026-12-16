@@ -2,10 +2,10 @@
  * Image upload endpoint.
  *
  * Supports two modes:
- *  1. Presigned URL (Supabase Storage / S3) — client uploads directly to storage.
+ *  1. Presigned URL (S3 / Neon-adjacent storage) — client uploads directly to storage.
  *  2. Direct multipart — server receives and forwards to storage.
  *
- * Production wiring: connect to Supabase Storage or S3. This file currently
+ * Production wiring: connect to S3 or your object storage. This file currently
  * returns a presigned-URL placeholder so the frontend can be built against it.
  */
 import type { ServerResponse } from 'node:http'
@@ -52,18 +52,17 @@ export default async function handler(
 
       /* ---- TODO: real storage integration ---- */
       /*
-      const { createClient } = require('@supabase/supabase-js')
-      const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-      const path = `products/${body.productId || 'temp'}/${Date.now()}_${body.filename}`
-      const { data, error } = await supabase.storage.from('product-images').createSignedUploadUrl(path)
-      if (error) throw error
+      // const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3')
+      // const s3 = new S3Client({ region: process.env.S3_REGION })
+      // const path = `products/${body.productId || 'temp'}/${Date.now()}_${body.filename}`
+      // ...
       */
 
       sendJson(res, 200, {
         uploadUrl: null, // set presigned URL here
         fields: {},
         assetUrl: null, // public CDN URL after upload
-        message: 'Configure Supabase Storage / S3 to enable image uploads'
+        message: 'Configure S3 / object storage to enable image uploads'
       })
       return
     } catch {

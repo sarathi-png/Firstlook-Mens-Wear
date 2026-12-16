@@ -9,11 +9,11 @@
 - [x] Configure @/ path alias (tsconfig + vite-tsconfig-paths)
 
 ## Phase 2: Backend & data (production)
-- [x] SQL schema (supabase/schema.sql): products, product_images, variants/stock, orders, order_items, customers, inquiries, coupons, admin_users, audit_logs + RLS policies
-- [x] Real auth (api/auth.ts): register/login/verify/logout, JWT (32-char secret enforced), remove demo creds/fallbacks for prod
+- [x] SQL schema (neon/schema.sql): products, product_images, variants/stock, orders, order_items, customers, inquiries, coupons, admin_users, audit_logs (plain PostgreSQL, no RLS)
+- [x] Real auth (api/auth.ts): register/login/verify/logout, JWT (32-char secret enforced), remove demo creds/fallbacks for prod (custom JWT, no Supabase Auth)
 - [x] Server-side order validation (api/orders.ts): recompute totals/stock/discount, idempotency keys, rate limiting
 - [x] Product CRUD wired to API (api/products.ts): admin-gated create, public read
-- [x] Image upload endpoint (api/images.ts): presigned URL placeholder for Supabase Storage/S3
+- [x] Image upload endpoint (api/images.ts): presigned URL placeholder for S3 / object storage
 - [x] Rate limiting + zod validation on all API routes
 - [x] Security headers + CSP in vercel.json
 - [x] Payment webhook (api/webhooks.ts): Razorpay signature verification scaffold

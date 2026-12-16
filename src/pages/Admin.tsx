@@ -414,7 +414,7 @@ function AdminAddProduct({ editing, setAdminView, onBack, onSave }: { editing: {
           <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
             <h3 className="text-xs tracking-[0.15em] mb-3">PRODUCT MEDIA</h3>
             <div className="border-2 border-dashed border-[#292929] bg-[#141414] p-6 text-center rounded">
-              <p className="text-xs text-[#A1A1A1] mb-3">Connect Supabase Storage to enable direct uploads.</p>
+              <p className="text-xs text-[#A1A1A1] mb-3">Connect S3 / object storage to enable direct uploads.</p>
               <p className="text-[10px] text-[#A1A1A1]">Use the Image URL fields above for now.</p>
             </div>
           </div>

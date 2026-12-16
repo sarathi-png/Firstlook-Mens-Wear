@@ -19,8 +19,8 @@ import {
 /* Admin credentials must be configured via ADMIN_EMAIL / ADMIN_PASSWORD.
    There is intentionally no hard-coded fallback credential. */
 
-/* In-memory user store for the no-Supabase fallback.
-   In production, configure Supabase Auth and replace these with Supabase calls. */
+/* In-memory user store for the no-Neo fallback.
+   In production, configure Neon Auth or keep this custom JWT store. */
 const users: Map<string, { id: string; email: string; passwordHash: string; role: string; createdAt: number }> = new Map()
 
 function hashPassword(password: string): string {

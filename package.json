@@ -11,15 +11,16 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:generate": "supabase gen types typescript --local > types/supabase.ts 2>/dev/null || echo 'supabase CLI not installed; skipping type generation'"
+    "db:generate": "echo 'Neon: manage schema via neon/schema.sql in the Neon SQL Editor'"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.0",
     "@tailwindcss/vite": "^4.2.1",
+    "@types/pg": "^8.23.1",
     "bcryptjs": "^2.4.3",
     "framer-motion": "^12.35.0",
     "jose": "^5.9.0",
     "lucide-react": "^0.577.0",
+    "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.1.0",

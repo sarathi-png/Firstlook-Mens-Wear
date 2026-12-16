@@ -2,7 +2,6 @@ import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
 import {
   sendJson,
-  readJsonBody,
   validateBody,
   OrderSchema,
   handleCorsPreflight,
@@ -12,8 +11,12 @@ import {
   type ApiRequest
 } from './_utils.js'
 
-/* In-memory fallback store (used when Supabase is not configured).
-   In production, replace with Supabase queries using the service-role client. */
+import { pool, query } from './db.js'
+
+const neonConfigured = () => Boolean(pool)
+
+/* In-memory fallback store (used when Neon is not configured).
+   In production, replace with Neon queries using the pool in api/db.ts. */
 const orders: Array<{
   id: string
   order_code: string
@@ -34,9 +37,6 @@ const orders: Array<{
   createdAt: string
 }> = []
 
-const supabaseConfigured = () =>
-  Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
-
 export default async function handler(
   req: ApiRequest,
   res: ServerResponse
@@ -55,25 +55,15 @@ export default async function handler(
 
   if (req.method === 'GET') {
     const limit = Math.min(parseInt(req.headers['x-limit']?.toString() || '50', 10), 100)
-    if (supabaseConfigured()) {
+    if (neonConfigured()) {
       try {
-        const baseUrl = process.env.SUPABASE_URL!.replace(/\/$/, '')
-        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-        const dbRes = await fetch(
-          `${baseUrl}/rest/v1/orders?select=*&order=created_at.desc&limit=${limit}`,
-          {
-            headers: {
-              apikey: serviceKey,
-              Authorization: `Bearer ${serviceKey}`,
-              'Content-Type': 'application/json'
-            }
-          }
+        const dbRes = await query(
+          'SELECT * FROM public.orders ORDER BY created_at DESC LIMIT $1',
+          [limit]
         )
-        if (dbRes.ok) {
-          const rows = await dbRes.json()
-          sendJson(res, 200, { orders: rows, storage: 'supabase' })
-          return
-        }
+        const rows = dbRes.rows
+        sendJson(res, 200, { orders: rows, storage: 'neon' })
+        return
       } catch {
         /* fall through to memory */
       }
@@ -130,37 +120,47 @@ export default async function handler(
       createdAt: new Date().toISOString()
     }
 
-    if (supabaseConfigured()) {
+    if (neonConfigured()) {
       try {
-        const baseUrl = process.env.SUPABASE_URL!.replace(/\/$/, '')
-        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-        const dbRes = await fetch(`${baseUrl}/rest/v1/orders`, {
-          method: 'POST',
-          headers: {
-            apikey: serviceKey,
-            Authorization: `Bearer ${serviceKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'return=representation'
-          },
-          body: JSON.stringify({
-            order_code: orderCode,
-            customer_name: body.customerName,
-            phone: body.phone,
-            email: body.email || null,
-            address: `${body.address}, ${body.city} ${body.pinCode}`,
-            payment_method: body.paymentMethod,
-            subtotal: recomputedSubtotal,
+        await query(
+          `INSERT INTO public.orders
+             (order_code, customer_name, phone, email, address, city, pin_code,
+              payment_method, subtotal, discount, delivery, total, coupon_code, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            orderCode,
+            body.customerName,
+            body.phone,
+            body.email || null,
+            `${body.address}, ${body.city} ${body.pinCode}`,
+            body.city,
+            body.pinCode,
+            body.paymentMethod,
+            recomputedSubtotal,
             discount,
             delivery,
             total,
-            coupon_code: body.coupon || null,
-            status: 'confirmed'
-          })
-        })
-        if (!dbRes.ok) {
-          const errText = await dbRes.text()
-          sendJson(res, 502, { error: 'Failed to persist order', details: errText })
-          return
+            body.coupon || null,
+            'confirmed'
+          ]
+        )
+        // Insert order items
+        for (const item of body.items) {
+          await query(
+            `INSERT INTO public.order_items
+               (order_id, product_id, product_name, sku, size, qty, unit_price, total_price)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+            [
+              orderRecord.id,
+              item.productId,
+              item.name,
+              null,
+              item.size,
+              item.qty,
+              item.price,
+              item.price * item.qty
+            ]
+          )
         }
       } catch {
         sendJson(res, 502, { error: 'Database unavailable' })
@@ -178,7 +178,7 @@ export default async function handler(
         paymentMethod: body.paymentMethod,
         total
       },
-      storage: supabaseConfigured() ? 'supabase' : 'memory'
+      storage: neonConfigured() ? 'neon' : 'memory'
     }
     const bodyStr = JSON.stringify(response)
     if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)

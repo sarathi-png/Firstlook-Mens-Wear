@@ -1,16 +1,16 @@
 -- =============================================================================
-# First Look Menswear — Supabase Schema
-# Run this in Supabase SQL Editor, or via `supabase db reset` locally.
+# First Look Menswear — Neon Schema
+# Run this in the Neon SQL Editor (https://console.neon.tech)
 # =============================================================================
 
 -- Enable extensions
 create extension if not exists "pgcrypto";
 
 -- ------------------------------------------------------------
--- Profiles (extends Supabase Auth users)
+-- Profiles (customer accounts — standalone, no Supabase Auth)
 -- ------------------------------------------------------------
 create table public.profiles (
-  id uuid references auth.users on delete cascade primary key,
+  id uuid default gen_random_uuid() primary key,
   email text unique not null,
   full_name text,
   phone text,
@@ -19,8 +19,6 @@ create table public.profiles (
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
-
-alter table public.profiles enable row level security;
 
 -- ------------------------------------------------------------
 -- Categories
@@ -35,8 +33,6 @@ create table public.categories (
   sort_order int default 0,
   created_at timestamptz default now()
 );
-
-alter table public.categories enable row level security;
 
 -- ------------------------------------------------------------
 -- Products
@@ -59,15 +55,13 @@ create table public.products (
   sizes text[] default '{}',
   image_url text,                 -- hero / cover image
   images text[] default '{}',     -- gallery
-    -- 3D render (Option B) — rendered by Blender pipeline, uploaded to storage
+  -- 3D render (Option B) — rendered by Blender pipeline, uploaded to storage
   model_3d_url text,              -- .glb model URL (optional, for in-browser viewer)
   rendered_at timestamptz,        -- last Blender render timestamp
   sold int default 0,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
-
-alter table public.products enable row level security;
 
 -- ------------------------------------------------------------
 -- Product variants (size/stock per SKU variant)
@@ -81,8 +75,6 @@ create table public.product_variants (
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
-
-alter table public.product_variants enable row level security;
 
 -- ------------------------------------------------------------
 -- Orders
@@ -112,8 +104,6 @@ create table public.orders (
   updated_at timestamptz default now()
 );
 
-alter table public.orders enable row level security;
-
 -- ------------------------------------------------------------
 -- Order items
 -- ------------------------------------------------------------
@@ -124,13 +114,11 @@ create table public.order_items (
   product_name text not null,
   sku text,
   size text,
-    qty int not null check (qty > 0),
+  qty int not null check (qty > 0),
   unit_price numeric not null,
   total_price numeric not null,
   created_at timestamptz default now()
 );
-
-alter table public.order_items enable row level security;
 
 -- ------------------------------------------------------------
 -- Coupons
@@ -148,8 +136,6 @@ create table public.coupons (
   created_at timestamptz default now()
 );
 
-alter table public.coupons enable row level security;
-
 -- ------------------------------------------------------------
 -- Inquiries (contact form)
 -- ------------------------------------------------------------
@@ -163,8 +149,6 @@ create table public.inquiries (
   created_at timestamptz default now()
 );
 
-alter table public.inquiries enable row level security;
-
 -- ------------------------------------------------------------
 -- Admin audit log
 -- ------------------------------------------------------------
@@ -177,91 +161,6 @@ create table public.audit_logs (
   metadata jsonb default '{}',
   created_at timestamptz default now()
 );
-
-alter table public.audit_logs enable row level security;
-
--- =============================================================================
--- ROW LEVEL SECURITY POLICIES
--- =============================================================================
-
--- Profiles: users read own, admins read all
-create policy "profiles_select_own" on public.profiles
-  for select using (auth.uid() = id);
-create policy "profiles_select_admin" on public.profiles
-  for select using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-create policy "profiles_update_own" on public.profiles
-  for update using (auth.uid() = id);
-
--- Categories: public read, admin write
-create policy "categories_select_public" on public.categories
-  for select using (is_active = true);
-create policy "categories_write_admin" on public.categories
-  for all using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Products: public read active, admin write
-create policy "products_select_public" on public.products
-  for select using (is_active = true);
-create policy "products_write_admin" on public.products
-  for all using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Product variants: public read, admin write
-create policy "variants_select_public" on public.product_variants for select using (true);
-create policy "variants_write_admin" on public.product_variants
-  for all using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Orders: customers read own, admins read all, anyone insert
-create policy "orders_insert_public" on public.orders for insert with check (true);
-create policy "orders_select_own" on public.orders
-  for select using (auth.uid() = user_id);
-create policy "orders_select_admin" on public.orders
-  for select using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-create policy "orders_update_admin" on public.orders
-  for update using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Order items: customers read own via order, admins all
-create policy "order_items_select_own" on public.order_items
-  for select using (
-    exists (
-      select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid()
-    )
-  );
-create policy "order_items_select_admin" on public.order_items
-  for select using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Coupons: public read active, admin write
-create policy "coupons_select_public" on public.coupons
-  for select using (is_active = true);
-create policy "coupons_write_admin" on public.coupons
-  for all using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Inquiries: public insert, admin read/write
-create policy "inquiries_insert_public" on public.inquiries for insert with check (true);
-create policy "inquiries_select_admin" on public.inquiries
-  for select using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
-
--- Audit logs: admin read only
-create policy "audit_logs_select_admin" on public.audit_logs
-  for select using (
-    exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
-  );
 
 -- =============================================================================
 -- HELPER: update updated_at via trigger

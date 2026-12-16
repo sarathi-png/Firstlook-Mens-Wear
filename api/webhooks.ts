@@ -75,8 +75,8 @@ export default async function handler(
     const orderId = event.payload?.order?.entity?.id
     const status = event.payload?.order?.entity?.status
     // TODO: Look up order by payment_reference in DB and set payment_status='paid'
-    // Example (Supabase):
-    // await supabase.from('orders').update({ payment_status: 'paid', payment_reference: orderId }).eq('payment_reference', orderId)
+    // Example (Neon/pg):
+    // await query("UPDATE public.orders SET payment_status='paid', payment_reference=$1 WHERE order_code=$2", [orderId, orderId])
   }
 
   /* Acknowledge quickly */

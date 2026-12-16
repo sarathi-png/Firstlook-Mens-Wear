@@ -148,7 +148,7 @@ const SEEDED: Product[] = [
 export function useProducts() {
   const [products, setProducts] = useState<Product[] | null>(null)
   const [loading, setLoading] = useState(true)
-  const [storage, setStorage] = useState<'supabase' | 'memory' | 'client-seed'>('client-seed')
+  const [storage, setStorage] = useState<'neon' | 'memory' | 'client-seed'>('client-seed')
 
   const load = useCallback(async () => {
     setLoading(true)
