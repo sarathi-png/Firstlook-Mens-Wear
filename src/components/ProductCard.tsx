@@ -20,9 +20,10 @@ interface ProductCardProps {
 
 export function ProductCard({ product, onAdd }: ProductCardProps) {
   const isOut = product.stock === 0
-  const flagChip = product.flags.includes('New Arrival') ? (
+  const flags: string[] = product.flags ?? []
+  const flagChip = flags.includes('New Arrival') ? (
     <span className="absolute top-3 left-3 bg-white text-black text-[10px] tracking-[0.06em] px-2.5 py-1 font-medium">NEW</span>
-  ) : product.flags.includes('Trending') ? (
+  ) : flags.includes('Trending') ? (
     <span className="absolute top-3 left-3 bg-white text-black text-[10px] tracking-[0.06em] px-2.5 py-1 font-medium">TRENDING</span>
   ) : null
 

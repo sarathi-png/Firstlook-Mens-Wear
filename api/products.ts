@@ -96,9 +96,9 @@ export default async function productsHandler(
           const dbRes = await query(
             `INSERT INTO public.products
                (sku, name, slug, description, category_id, color, base_price, original_price,
-                stock, sizes, image_url, images, model_3d_url, is_active, is_featured,
+                stock, flags, sizes, image_url, images, model_3d_url, is_active, is_featured,
                 is_new_arrival, is_trending)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
              RETURNING *`,
             [
               body.sku,
@@ -110,6 +110,7 @@ export default async function productsHandler(
               body.basePrice,
               body.originalPrice || null,
               body.stock,
+              body.flags || [],
               body.sizes,
               body.imageUrl || null,
               body.images,

@@ -159,6 +159,7 @@ export const ProductSchema = z.object({
   basePrice: z.number().nonnegative(),
   originalPrice: z.number().nonnegative().optional(),
   stock: z.number().int().nonnegative().default(0),
+  flags: z.array(z.string()).default([]),
   sizes: z.array(z.string()).default(['S', 'M', 'L', 'XL']),
   imageUrl: z.string().url().optional(),
   images: z.array(z.string().url()).default([]),

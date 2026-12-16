@@ -209,7 +209,7 @@ function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) 
           category: p.category,
           price: p.price,
           stock: p.stock,
-          flags: p.flags,
+          flags: p.flags ?? [],
         })))
       } catch {
         /* keep empty */
@@ -268,7 +268,7 @@ function AdminProducts({ setAdminView, onEdit }: { setAdminView: (v: AdminView) 
                 <td>{p.category}</td>
                 <td>₹{p.price.toLocaleString()}</td>
                 <td>{p.stock}</td>
-                <td><span className="text-[11px] bg-[#C6A66B]/20 text-[#C6A66B] px-1.5 py-0.5">{p.flags.join(' · ') || 'Visible'}</span></td>
+                <td><span className="text-[11px] bg-[#C6A66B]/20 text-[#C6A66B] px-1.5 py-0.5">{(p.flags ?? []).join(' · ') || 'Visible'}</span></td>
                 <td className="flex gap-1 p-3">
                   <button onClick={() => onEdit(p)} className="bg-white text-black px-2 py-1 text-[11px]">Edit</button>
                   <button className="bg-[#1C1C1C] border border-[#292929] px-2 py-1 text-[11px]">Delete</button>

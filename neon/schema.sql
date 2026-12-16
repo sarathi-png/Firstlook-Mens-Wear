@@ -48,6 +48,7 @@ create table public.products (
   base_price numeric not null check (base_price >= 0),
   original_price numeric check (original_price >= base_price),
   stock int default 0 check (stock >= 0),
+  flags text[] default '{}',
   is_active boolean default true,
   is_featured boolean default false,
   is_new_arrival boolean default false,
