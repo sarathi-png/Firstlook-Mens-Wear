@@ -53,7 +53,30 @@ export default async function productsHandler(
         sql += ` WHERE ${where.join(' AND ')} GROUP BY p.id ORDER BY p.created_at DESC`
         const dbRes = await query(sql, params)
         const rows = dbRes.rows
-        sendJson(res, 200, { products: rows, storage: 'neon' })
+        // Map DB column names to frontend Product interface field names
+        const products = rows.map((row) => ({
+          id: row.id,
+          sku: row.sku,
+          name: row.name,
+          slug: row.slug,
+          price: Number(row.base_price),
+          originalPrice: row.original_price ? Number(row.original_price) : undefined,
+          category: row.category_id,
+          image: row.image_url,
+          images: row.images || [],
+          color: row.color || '',
+          stock: row.stock,
+          sizes: row.sizes || ['S', 'M', 'L', 'XL'],
+          flags: row.flags || [],
+          sold: row.sold || 0,
+          model3dUrl: row.model_3d_url,
+          isActive: row.is_active,
+          isFeatured: row.is_featured,
+          isNewArrival: row.is_new_arrival,
+          isTrending: row.is_trending,
+          product_variants: row.product_variants || []
+        }))
+        sendJson(res, 200, { products, storage: 'neon' })
         return
       } catch {
         /* fall through */
