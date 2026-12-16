@@ -1,7 +1,7 @@
 -- =============================================================================
-# First Look Menswear — Neon Schema
-# Run this in the Neon SQL Editor (https://console.neon.tech)
-# =============================================================================
+-- First Look Menswear — Neon Schema
+-- Run this in the Neon SQL Editor (https://console.neon.tech)
+-- =============================================================================
 
 -- Enable extensions
 create extension if not exists "pgcrypto";
