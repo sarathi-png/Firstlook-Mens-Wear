@@ -38,16 +38,6 @@ export default function Auth() {
   const navigate = useNavigate()
   const brandLogo = useBrandLogo()
 
-  const requestedMode = searchParams.get('mode') === 'admin' ? 'admin' : 'customer'
-
-  // Sync mode from URL on mount (setMode in effect is intentional here; guarded by eslint-disable).
-  useEffect(() => {
-    if (requestedMode !== mode) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setMode(requestedMode)
-    }
-  }, [requestedMode, mode])
-
   useEffect(() => {
     if (!isAuthenticated) return
     if (mode === 'admin') {
@@ -128,7 +118,7 @@ export default function Auth() {
         </div>
 
         {/* Glass-design auth card */}
-        <div className="relative bg-[#0F0F0F]/60 backdrop-blur-md border border-[#292929]/50 rounded-xl shadow-2xl p-8">
+        <div className="relative bg-[#0F0F0F]/80 backdrop-blur-lg border border-[#292929]/60 rounded-2xl shadow-2xl p-8">
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'admin' || tab === 'signin' ? (
               <div>
