@@ -58,41 +58,46 @@ export default function Checkout() {
       return
     }
 
+    const idempotencyKey = crypto.randomUUID()
     setOrderPlaced(true)
     try {
-      const order = await placeOrder({
-        customerName: checkoutForm.fullName.trim(),
-        phone: `${country.dialCode} ${checkoutForm.phone.trim()}`,
-        email: checkoutForm.email.trim() || undefined,
-        address: checkoutForm.address.trim(),
-        city: checkoutForm.city.trim(),
-        pinCode: checkoutForm.pinCode.trim(),
-        paymentMethod,
-        items: cart.map((c) => ({
-          productId: c.product.id,
-          name: c.product.name,
-          size: c.size,
-          qty: c.qty,
-          price: c.product.price
-        })),
-        subtotal,
-        discount: 0,
-        delivery,
-        total,
-        coupon: coupon.trim() || undefined
-      })
+      const order = await placeOrder(
+        {
+          customerName: checkoutForm.fullName.trim(),
+          phone: `${country.dialCode} ${checkoutForm.phone.trim()}`,
+          email: checkoutForm.email.trim() || undefined,
+          address: checkoutForm.address.trim(),
+          city: checkoutForm.city.trim(),
+          pinCode: checkoutForm.pinCode.trim(),
+          paymentMethod,
+          items: cart.map((c) => ({
+            productId: c.product.id,
+            name: c.product.name,
+            size: c.size,
+            qty: c.qty,
+            price: c.product.price
+          })),
+          subtotal,
+          discount: 0,
+          delivery,
+          total,
+          coupon: coupon.trim() || undefined
+        },
+        idempotencyKey
+      )
       if (order) {
         navigate('/order-confirmed', { replace: true, state: { order } })
         showToast('Order placed successfully', `Order #${order.id.replace('#', '')}`)
         trackEvent({
           event: 'order_placed',
           path: '/checkout',
-          value: total,
+          value: order.total,
           metadata: { paymentMethod, itemCount: cart.length }
         })
       }
-    } catch {
+    } catch (err) {
       setOrderPlaced(false)
+      setFormError(err instanceof Error ? err.message : 'Failed to place order. Please try again.')
     }
   }
 

@@ -20,7 +20,10 @@ type CartContextValue = {
   clear: () => void
   cartCount: number
   subtotal: number
-  placeOrder: (payload: Parameters<typeof submitOrder>[0]) => Promise<OrderResponse | void>
+  placeOrder: (
+    payload: Parameters<typeof submitOrder>[0],
+    idempotencyKey?: string
+  ) => Promise<OrderResponse | void>
   orderError: string | null
   orderSubmitting: boolean
   confirmedOrder: Awaited<ReturnType<typeof submitOrder>> | null
@@ -85,11 +88,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clear = useCallback(() => setCart([]), [])
 
   const placeOrder = useCallback(
-    async (payload: Parameters<typeof submitOrder>[0]) => {
+    async (
+      payload: Parameters<typeof submitOrder>[0],
+      idempotencyKey?: string
+    ) => {
       setOrderError(null)
       setOrderSubmitting(true)
       try {
-        const order = await submitOrder(payload)
+        const order = await submitOrder(payload, idempotencyKey)
         setConfirmedOrder(order)
         clear()
         return order
