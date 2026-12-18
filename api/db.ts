@@ -17,7 +17,7 @@ if (!process.env.DATABASE_URL) {
 export const pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
+      ssl: { rejectUnauthorized: true }, // Neon serves publicly-trusted certs
       max: 5,            // keep connections low for serverless
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000

@@ -12,6 +12,7 @@
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
 import { sendJson, rateLimit, handleCorsPreflight, type ApiRequest } from './_utils.js'
+import { clientIp } from './_utils.js'
 
 const RAZORPAY_SECRET = process.env.RAZORPAY_KEY_SECRET || ''
 
@@ -21,7 +22,9 @@ function verifyRazorpaySignature(body: string, signature: string): boolean {
     .createHmac('sha256', RAZORPAY_SECRET)
     .update(body)
     .digest('hex')
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+  const a = Buffer.from(signature)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
 }
 
 export default async function handler(
@@ -30,7 +33,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed } = rateLimit(ip, { limit: 120, windowMs: 60_000 })
   if (!allowed) {
     sendJson(res, 429, { error: 'Too many requests' })

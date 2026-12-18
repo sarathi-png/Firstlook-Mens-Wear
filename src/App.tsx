@@ -10,7 +10,7 @@
  * there to avoid duplicate chrome. All other routes keep the standard shell.
  */
 import type { ReactNode } from 'react'
-import { useEffect } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider } from '@/contexts/AuthContext'
 import { CartProvider } from '@/contexts/CartContext'
@@ -27,7 +27,7 @@ import OrderConfirmed from '@/pages/OrderConfirmed'
 import Contact from '@/pages/Contact'
 import Account from '@/pages/Account'
 import Auth from '@/pages/Auth'
-import Admin from '@/pages/Admin'
+const Admin = lazy(() => import('@/pages/Admin'))
 import { trackEvent } from '@/lib/api'
 
 function AppShell({ children }: { children: ReactNode }) {
@@ -65,7 +65,7 @@ export default function App() {
                 <Route path="/contact" element={<Contact />} />
                 <Route path="/account" element={<Account />} />
                 <Route path="/auth" element={<Auth />} />
-                <Route path="/admin" element={<Admin />} />
+                <Route path="/admin" element={<Suspense fallback={<div className="min-h-screen bg-[#080808]" />}><Admin /></Suspense>} />
                 <Route path="/admin/login" element={<Navigate to="/auth?mode=admin" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

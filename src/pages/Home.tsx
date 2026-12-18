@@ -8,10 +8,12 @@
  * state; the global Navbar/Footer are hidden for this route in App.tsx so
  * the landing page stays a single immersive screen as designed.
  */
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Menu, ShoppingBag, User, X } from 'lucide-react'
-import { ShowroomStage } from '@/components/ThreeShowroom'
+const ShowroomStage = lazy(() =>
+  import('@/components/ThreeShowroom').then((m) => ({ default: m.ShowroomStage }))
+)
 import { SeaWavesEffect } from '@/components/SeaWavesEffect'
 import { useAuth } from '@/contexts/AuthContext'
 import { useCart } from '@/contexts/CartContext'
@@ -132,7 +134,9 @@ export default function Home() {
         aria-label="First Look 3D menswear showroom"
         className="relative flex min-h-[100svh] w-full items-center overflow-hidden bg-[#080808]"
       >
-        <ShowroomStage />
+        <Suspense fallback={<div className="absolute inset-0 bg-[#080808]" aria-hidden="true" />}>
+          <ShowroomStage />
+        </Suspense>
 
         {/* Sea waves mouse-tracking ripple effect */}
         <SeaWavesEffect />

@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import {
   sendJson,
   readJsonBody,
@@ -11,20 +12,44 @@ import {
   AdminLoginSchema,
   handleCorsPreflight,
   rateLimit,
+  isProduction,
+  ADMIN_TOKEN_TTL_MS,
   idempotent,
   setIdempotent,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
+import { pool, query } from './db.js'
 
 /* Admin credentials must be configured via ADMIN_EMAIL / ADMIN_PASSWORD.
    There is intentionally no hard-coded fallback credential. */
 
-/* In-memory user store for the no-Neo fallback.
-   In production, configure Neon Auth or keep this custom JWT store. */
+/* In-memory user store: LOCAL DEV ONLY (no DATABASE_URL). Production uses public.profiles. */
 const users: Map<string, { id: string; email: string; passwordHash: string; role: string; createdAt: number }> = new Map()
 
-function hashPassword(password: string): string {
-  return crypto.createHash('sha256').update(password + process.env.AUTH_SECRET).digest('hex')
+const BCRYPT_ROUNDS = 10
+/* Pre-computed hash so login for unknown emails costs the same as for known ones. */
+const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', BCRYPT_ROUNDS)
+
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest()
+  const hb = crypto.createHash('sha256').update(b).digest()
+  return crypto.timingSafeEqual(ha, hb)
+}
+
+type StoredUser = { id: string; email: string; passwordHash: string; role: string }
+
+async function findUser(email: string): Promise<StoredUser | null> {
+  if (pool) {
+    const r = await query(
+      'SELECT id, email, password_hash, role FROM public.profiles WHERE lower(email) = $1 LIMIT 1',
+      [email]
+    )
+    const row = r.rows[0] as { id: string; email: string; password_hash: string | null; role: string } | undefined
+    if (!row || !row.password_hash) return null
+    return { id: row.id, email: row.email, passwordHash: row.password_hash, role: row.role }
+  }
+  return Array.from(users.values()).find((u) => u.email === email) ?? null
 }
 
 export default async function handler(
@@ -33,7 +58,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 30, windowMs: 60_000 })
   res.setHeader('X-RateLimit-Limit', '30')
   res.setHeader('X-RateLimit-Remaining', String(remaining))
@@ -96,7 +121,9 @@ export default async function handler(
         return
       }
 
-      if (email.trim().toLowerCase() !== expectedEmail.toLowerCase() || password !== expectedPassword) {
+      const emailOk = safeEqual(email.trim().toLowerCase(), expectedEmail.trim().toLowerCase())
+      const passOk = safeEqual(password, expectedPassword)
+      if (!emailOk || !passOk) {
         sendJson(res, 401, { error: 'Invalid admin email or password' })
         return
       }
@@ -104,9 +131,8 @@ export default async function handler(
       const token = signToken({
         sub: 'admin',
         email: expectedEmail,
-        role: 'admin',
-        iat: Date.now()
-      })
+        role: 'admin'
+      }, ADMIN_TOKEN_TTL_MS)
 
       const response = {
         token,
@@ -128,25 +154,41 @@ export default async function handler(
       }
       const { email, password, full_name, phone } = validation.data
 
-      const existing = Array.from(users.values()).find((u) => u.email === email.toLowerCase())
-      if (existing) {
-        sendJson(res, 409, { error: 'Email already registered' })
+      if (isProduction() && !pool) {
+        sendJson(res, 503, { error: 'Accounts are temporarily unavailable' })
         return
       }
+      const normEmail = email.trim().toLowerCase()
+      const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
+      let id: string = crypto.randomUUID()
 
-      const id = crypto.randomUUID()
-      users.set(id, {
-        id,
-        email: email.toLowerCase(),
-        passwordHash: hashPassword(password),
-        role: 'customer',
-        createdAt: Date.now()
-      })
+      if (pool) {
+        try {
+          const r = await query(
+            `INSERT INTO public.profiles (id, email, password_hash, full_name, phone, role)
+             VALUES ($1,$2,$3,$4,$5,'customer') RETURNING id`,
+            [id, normEmail, passwordHash, full_name ?? null, phone ?? null]
+          )
+          id = String((r.rows[0] as { id: string }).id)
+        } catch (err) {
+          if ((err as { code?: string }).code === '23505') {
+            sendJson(res, 409, { error: 'Email already registered' })
+            return
+          }
+          throw err
+        }
+      } else {
+        if (await findUser(normEmail)) {
+          sendJson(res, 409, { error: 'Email already registered' })
+          return
+        }
+        users.set(id, { id, email: normEmail, passwordHash, role: 'customer', createdAt: Date.now() })
+      }
 
-      const token = signToken({ sub: id, email: email.toLowerCase(), role: 'customer', iat: Date.now() })
+      const token = signToken({ sub: id, email: normEmail, role: 'customer' })
       sendJson(res, 201, {
         token,
-        user: { id, email: email.toLowerCase(), role: 'customer', full_name, phone }
+        user: { id, email: normEmail, role: 'customer', full_name, phone }
       })
       return
     }
@@ -160,12 +202,17 @@ export default async function handler(
         return
       }
       const { email, password } = validation.data
-      const user = Array.from(users.values()).find((u) => u.email === email.toLowerCase())
-      if (!user || user.passwordHash !== hashPassword(password)) {
+      if (isProduction() && !pool) {
+        sendJson(res, 503, { error: 'Accounts are temporarily unavailable' })
+        return
+      }
+      const user = await findUser(email.trim().toLowerCase())
+      const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH)
+      if (!user || !ok) {
         sendJson(res, 401, { error: 'Invalid email or password' })
         return
       }
-      const token = signToken({ sub: user.id, email: user.email, role: user.role, iat: Date.now() })
+      const token = signToken({ sub: user.id, email: user.email, role: user.role })
       sendJson(res, 200, {
         token,
         user: { id: user.id, email: user.email, role: user.role }
@@ -180,7 +227,12 @@ export default async function handler(
     }
 
     sendJson(res, 400, { error: 'Unknown action' })
-  } catch {
-    sendJson(res, 400, { error: 'Invalid request payload' })
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      sendJson(res, 400, { error: 'Invalid request payload' })
+      return
+    }
+    console.error('[api/auth] failed:', err)
+    sendJson(res, 500, { error: 'Something went wrong. Please try again.' })
   }
 }

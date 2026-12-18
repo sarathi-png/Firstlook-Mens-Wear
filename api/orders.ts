@@ -9,11 +9,13 @@ import {
   idempotent,
   setIdempotent,
   getBearerToken,
+  isProduction,
   verifyToken,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
 
-import { pool, query } from './db.js'
+import { pool, query, getClient } from './db.js'
 
 const neonConfigured = () => Boolean(pool)
 
@@ -45,7 +47,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 60, windowMs: 60_000 })
   res.setHeader('X-RateLimit-Limit', '60')
   res.setHeader('X-RateLimit-Remaining', String(remaining))
@@ -173,16 +175,13 @@ export default async function handler(
     return
   }
 
-  const idempotencyKey = req.headers['idempotency-key']?.toString()
-  if (idempotencyKey) {
-    const hit = idempotent(idempotencyKey)
-    if (hit && hit.response) {
-      res.statusCode = hit.response.status
-      res.setHeader('Content-Type', 'application/json')
-      res.end(hit.response.body)
-      return
-    }
+  if (isProduction() && !neonConfigured()) {
+    console.error('[api/orders] DATABASE_URL is not configured in production')
+    sendJson(res, 503, { error: 'Orders are temporarily unavailable' })
+    return
   }
+
+  const idempotencyKey = req.headers['idempotency-key']?.toString().slice(0, 100) || undefined
 
   try {
     const validation = await validateBody(req, OrderSchema)
@@ -193,99 +192,250 @@ export default async function handler(
     }
     const body = validation.data
 
-    /* ---- Server-side price recompute (never trust client totals) ---- */
-    const recomputedSubtotal = body.items.reduce(
-      (sum, item) => sum + item.price * item.qty,
-      0
-    )
-    const couponCode = (body.coupon || '').trim().toUpperCase()
-    const discount = couponCode === 'FIRST10' ? Math.round(recomputedSubtotal * 0.1) : 0
-    const delivery = 99
-    const total = Math.max(0, recomputedSubtotal - discount + delivery)
+    if (neonConfigured()) {
+      try {
+        const result = await placeOrderNeon(body, idempotencyKey)
+        sendJson(res, 201, result)
+      } catch (err) {
+        if (err instanceof OrderError) {
+          sendJson(res, err.status, { error: err.message })
+        } else {
+          console.error('[api/orders] POST failed:', err)
+          sendJson(res, 502, { error: 'Could not place order. Please try again.' })
+        }
+      }
+      return
+    }
 
-    const orderCode = `#FL-${new Date().getFullYear()}-${String(
-      Math.floor(1000 + Math.random() * 9000)
-    )}`
-    const orderRecord = {
+    /* ---- Local-dev memory fallback (never reached in production) ---- */
+    if (idempotencyKey) {
+      const hit = idempotent(idempotencyKey)
+      if (hit.hit && hit.response) {
+        res.statusCode = hit.response.status
+        res.setHeader('Content-Type', 'application/json')
+        res.end(hit.response.body)
+        return
+      }
+    }
+    const subtotal = body.items.reduce((sum, item) => sum + item.price * item.qty, 0)
+    const code = (body.coupon || '').trim().toUpperCase()
+    const discount = code === 'FIRST10' ? Math.round(subtotal * 0.1) : 0
+    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
+    const orderCode = newOrderCode()
+    orders.unshift({
       id: crypto.randomUUID(),
       order_code: orderCode,
       ...body,
-      subtotal: recomputedSubtotal,
+      subtotal,
       discount,
-      delivery,
+      delivery: DELIVERY_FEE,
       total,
       status: 'confirmed',
       createdAt: new Date().toISOString()
-    }
-
-    if (neonConfigured()) {
-      try {
-        await query(
-          `INSERT INTO public.orders
-             (id, order_code, customer_name, phone, email, address, city, pin_code,
-              payment_method, subtotal, discount, delivery, total, coupon_code, status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-          [
-            orderRecord.id,
-            orderCode,
-            body.customerName,
-            body.phone,
-            body.email || null,
-            `${body.address}, ${body.city} ${body.pinCode}`,
-            body.city,
-            body.pinCode,
-            body.paymentMethod,
-            recomputedSubtotal,
-            discount,
-            delivery,
-            total,
-            body.coupon || null,
-            'confirmed'
-          ]
-        )
-        // Insert order items. Only link product_id when it is a valid UUID so
-        // carts persisted from the client-seed fallback still place orders.
-        const isUuid = (value: string) =>
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-        for (const item of body.items) {
-          await query(
-            `INSERT INTO public.order_items
-               (order_id, product_id, product_name, sku, size, qty, unit_price, total_price)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-            [
-              orderRecord.id,
-              isUuid(item.productId) ? item.productId : null,
-              item.name,
-              null,
-              item.size,
-              item.qty,
-              item.price,
-              item.price * item.qty
-            ]
-          )
-        }
-      } catch {
-        sendJson(res, 502, { error: 'Database unavailable' })
-        return
-      }
-    } else {
-      orders.unshift(orderRecord as never)
-    }
-
+    } as never)
     const response = {
       order: {
         id: orderCode,
         status: 'confirmed',
-        createdAt: orderRecord.createdAt,
+        createdAt: new Date().toISOString(),
         paymentMethod: body.paymentMethod,
         total
       },
-      storage: neonConfigured() ? 'neon' : 'memory'
+      storage: 'memory'
     }
-    const bodyStr = JSON.stringify(response)
-    if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
+    if (idempotencyKey) setIdempotent(idempotencyKey, 201, JSON.stringify(response))
     sendJson(res, 201, response)
   } catch {
     sendJson(res, 400, { error: 'Invalid order payload' })
+  }
+}
+
+/* ===================================================================== */
+
+const DELIVERY_FEE = 99
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+class OrderError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+function newOrderCode(): string {
+  return `#FL-${new Date().getFullYear()}-${crypto.randomInt(100000, 1000000)}`
+}
+
+type OrderBody = import('zod').input<typeof OrderSchema>
+
+type OrderResponse = {
+  order: { id: string; status: string; createdAt: string; paymentMethod: string; total: number }
+  storage: 'neon'
+}
+
+/**
+ * Places an order in ONE transaction. Prices, names and SKUs come from the
+ * database (client-sent prices are ignored), stock is locked and decremented,
+ * the coupon is validated against the coupons table, and the idempotency key is
+ * enforced by a unique index so retries / double-clicks never create duplicates.
+ */
+async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise<OrderResponse> {
+  const existing = idempotencyKey ? await findByIdempotencyKey(idempotencyKey) : null
+  if (existing) return existing
+
+  const client = await getClient()
+  try {
+    await client.query('BEGIN')
+
+    /* ---- Resolve + price + reserve stock ---- */
+    const lines: Array<{
+      productId: string; name: string; sku: string; size: string; qty: number; unitPrice: number
+    }> = []
+    for (const item of body.items) {
+      const prod = await client.query(
+        UUID_RE.test(item.productId)
+          ? `SELECT id, sku, name, base_price, stock, sizes FROM public.products
+             WHERE is_active = true AND id = $1 FOR UPDATE`
+          : `SELECT id, sku, name, base_price, stock, sizes FROM public.products
+             WHERE is_active = true AND (sku = $1 OR slug = $1) FOR UPDATE`,
+        [item.productId]
+      )
+      const p = prod.rows[0] as
+        | { id: string; sku: string; name: string; base_price: string; stock: number; sizes: string[] | null }
+        | undefined
+      if (!p) throw new OrderError(400, `"${item.name}" is no longer available`)
+      if (p.sizes && p.sizes.length > 0 && !p.sizes.includes(item.size)) {
+        throw new OrderError(400, `Size ${item.size} is not available for "${p.name}"`)
+      }
+
+      const variant = await client.query(
+        'SELECT id, stock FROM public.product_variants WHERE product_id = $1 AND size = $2 FOR UPDATE',
+        [p.id, item.size]
+      )
+      const v = variant.rows[0] as { id: string; stock: number } | undefined
+      const available = v ? v.stock : p.stock
+      if (available < item.qty) {
+        throw new OrderError(
+          409,
+          available > 0
+            ? `Only ${available} left of "${p.name}" in size ${item.size}`
+            : `"${p.name}" in size ${item.size} is out of stock`
+        )
+      }
+      if (v) {
+        await client.query('UPDATE public.product_variants SET stock = stock - $1, updated_at = now() WHERE id = $2', [item.qty, v.id])
+        await client.query('UPDATE public.products SET stock = GREATEST(stock - $1, 0), sold = sold + $1, updated_at = now() WHERE id = $2', [item.qty, p.id])
+      } else {
+        await client.query('UPDATE public.products SET stock = stock - $1, sold = sold + $1, updated_at = now() WHERE id = $2', [item.qty, p.id])
+      }
+      lines.push({
+        productId: p.id, name: p.name, sku: p.sku, size: item.size,
+        qty: item.qty, unitPrice: Number(p.base_price)
+      })
+    }
+
+    const subtotal = lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
+
+    /* ---- Coupon (validated against DB, usage counted atomically) ---- */
+    let discount = 0
+    const couponCode = (body.coupon || '').trim().toUpperCase()
+    if (couponCode) {
+      const c = await client.query(
+        `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count, expires_at, is_active
+         FROM public.coupons WHERE code = $1 FOR UPDATE`,
+        [couponCode]
+      )
+      const row = c.rows[0] as Record<string, unknown> | undefined
+      const expired = row?.expires_at ? new Date(String(row.expires_at)) < new Date() : false
+      const exhausted = row?.max_uses != null && Number(row.used_count ?? 0) >= Number(row.max_uses)
+      if (!row || !row.is_active || expired || exhausted || subtotal < Number(row.min_order ?? 0)) {
+        throw new OrderError(400, 'This coupon is invalid, expired or not applicable to your order')
+      }
+      const value = Number(row.discount_value)
+      discount = row.discount_type === 'fixed' ? value : Math.round((subtotal * value) / 100)
+      if (row.max_discount != null) discount = Math.min(discount, Number(row.max_discount))
+      discount = Math.max(0, Math.min(discount, subtotal))
+      await client.query('UPDATE public.coupons SET used_count = used_count + 1 WHERE id = $1', [row.id])
+    }
+
+    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
+
+    /* ---- Insert order (retry on the rare order_code collision) ---- */
+    const orderId = crypto.randomUUID()
+    let orderCode = ''
+    let createdAt = new Date().toISOString()
+    for (let attempt = 0; attempt < 5; attempt++) {
+      orderCode = newOrderCode()
+      await client.query('SAVEPOINT order_insert')
+      try {
+        const ins = await client.query(
+          `INSERT INTO public.orders
+             (id, order_code, customer_name, phone, email, address, city, pin_code,
+              payment_method, payment_status, subtotal, discount, delivery, total,
+              coupon_code, status, idempotency_key)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,'confirmed',$15)
+           RETURNING created_at`,
+          [
+            orderId, orderCode, body.customerName.trim(), body.phone.trim(), body.email || null,
+            `${body.address.trim()}, ${body.city.trim()} ${body.pinCode.trim()}`,
+            body.city.trim(), body.pinCode.trim(), body.paymentMethod,
+            subtotal, discount, DELIVERY_FEE, total,
+            couponCode || null, idempotencyKey ?? null
+          ]
+        )
+        createdAt = new Date(ins.rows[0].created_at).toISOString()
+        await client.query('RELEASE SAVEPOINT order_insert')
+        break
+      } catch (err) {
+        await client.query('ROLLBACK TO SAVEPOINT order_insert')
+        const e = err as { code?: string; constraint?: string }
+        if (e.code === '23505' && e.constraint?.includes('order_code') && attempt < 4) continue
+        throw err
+      }
+    }
+
+    for (const l of lines) {
+      await client.query(
+        `INSERT INTO public.order_items
+           (order_id, product_id, product_name, sku, size, qty, unit_price, total_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [orderId, l.productId, l.name, l.sku, l.size, l.qty, l.unitPrice, l.unitPrice * l.qty]
+      )
+    }
+
+    await client.query('COMMIT')
+    return {
+      order: { id: orderCode, status: 'confirmed', createdAt, paymentMethod: body.paymentMethod, total },
+      storage: 'neon'
+    }
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    /* Lost an idempotency race: another request already created this order. */
+    const e = err as { code?: string; constraint?: string }
+    if (e.code === '23505' && e.constraint?.includes('idempotency') && idempotencyKey) {
+      const again = await findByIdempotencyKey(idempotencyKey)
+      if (again) return again
+    }
+    throw err
+  } finally {
+    client.release()
+  }
+}
+
+async function findByIdempotencyKey(key: string): Promise<OrderResponse | null> {
+  const r = await query(
+    'SELECT order_code, status, created_at, payment_method, total FROM public.orders WHERE idempotency_key = $1',
+    [key]
+  )
+  const row = r.rows[0] as Record<string, unknown> | undefined
+  if (!row) return null
+  return {
+    order: {
+      id: String(row.order_code),
+      status: String(row.status),
+      createdAt: new Date(String(row.created_at)).toISOString(),
+      paymentMethod: String(row.payment_method),
+      total: Number(row.total)
+    },
+    storage: 'neon'
   }
 }

@@ -13,6 +13,7 @@ import {
   requireAdmin,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
 import { pool, query } from './db.js'
 
 const neonConfigured = () => Boolean(pool)
@@ -53,7 +54,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 120, windowMs: 60_000 })
   res.setHeader('X-RateLimit-Limit', '120')
   res.setHeader('X-RateLimit-Remaining', String(remaining))

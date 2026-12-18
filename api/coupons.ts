@@ -13,6 +13,7 @@ import {
   requireAdmin,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
 import { pool, query } from './db.js'
 
 const neonConfigured = () => Boolean(pool)
@@ -23,6 +24,7 @@ const CouponSchema = z.object({
   value: z.number().positive(),
   minOrder: z.number().nonnegative().default(0),
   maxDiscount: z.number().nonnegative().optional(),
+  maxUses: z.number().int().positive().optional(),
   startsAt: z.string().datetime().optional(),
   expiresAt: z.string().datetime().optional(),
   isActive: z.boolean().default(true)
@@ -35,6 +37,7 @@ type Coupon = {
   value: number
   minOrder: number
   maxDiscount?: number | null
+  maxUses?: number | null
   startsAt?: string | null
   expiresAt?: string | null
   isActive: boolean
@@ -50,7 +53,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 60, windowMs: 60_000 })
   res.setHeader('X-RateLimit-Limit', '60')
   res.setHeader('X-RateLimit-Remaining', String(remaining))
@@ -88,6 +91,7 @@ export default async function handler(
       value: body.value,
       minOrder: Number(body.minOrder ?? 0),
       maxDiscount: body.maxDiscount != null ? Number(body.maxDiscount) : null,
+      maxUses: body.maxUses ?? null,
       startsAt: body.startsAt ?? null,
       expiresAt: body.expiresAt ?? null,
       isActive: Boolean(body.isActive ?? true),
@@ -97,18 +101,23 @@ export default async function handler(
       if (neonConfigured()) {
         await query(
           `INSERT INTO public.coupons
-             (id, code, discount_type, discount_value, min_order, max_uses, expires_at, is_active, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+             (id, code, discount_type, discount_value, min_order, max_discount, max_uses, expires_at, is_active, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [
-            coupon.id, coupon.code, coupon.type, coupon.value, coupon.minOrder,
-            coupon.maxDiscount, coupon.expiresAt, coupon.isActive, coupon.createdAt
+            coupon.id, coupon.code, toDbType(coupon.type), coupon.value, coupon.minOrder,
+            coupon.maxDiscount, coupon.maxUses, coupon.expiresAt, coupon.isActive, coupon.createdAt
           ]
         )
       } else {
         coupons.unshift(coupon)
       }
       sendJson(res, 201, { coupon, storage: neonConfigured() ? 'neon' : 'memory' })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') {
+        sendJson(res, 409, { error: 'A coupon with this code already exists' })
+        return
+      }
+      console.error('[api/coupons] create failed:', err)
       sendJson(res, 502, { error: 'Database unavailable' })
     }
     return
@@ -136,17 +145,26 @@ export default async function handler(
           sets.push(`${column} = $${values.length}`)
         }
         if (validation.data.code !== undefined) push('code', validation.data.code)
-        if (validation.data.type !== undefined) push('discount_type', validation.data.type)
+        if (validation.data.type !== undefined) push('discount_type', toDbType(validation.data.type))
         if (validation.data.value !== undefined) push('discount_value', validation.data.value)
         if (validation.data.minOrder !== undefined) push('min_order', validation.data.minOrder)
-        if (validation.data.maxDiscount !== undefined) push('max_uses', validation.data.maxDiscount)
+        if (validation.data.maxDiscount !== undefined) push('max_discount', validation.data.maxDiscount)
+        if (validation.data.maxUses !== undefined) push('max_uses', validation.data.maxUses)
         if (validation.data.expiresAt !== undefined) push('expires_at', validation.data.expiresAt)
         if (validation.data.isActive !== undefined) push('is_active', validation.data.isActive)
+        if (sets.length === 0) {
+          sendJson(res, 400, { error: 'No fields to update' })
+          return
+        }
         values.push(id)
-        await query(
+        const upd = await query(
           `UPDATE public.coupons SET ${sets.join(', ')} WHERE id = $${values.length}`,
           values
         )
+        if (upd.rowCount === 0) {
+          sendJson(res, 404, { error: 'Coupon not found' })
+          return
+        }
       } else {
         const idx = coupons.findIndex((c) => c.id === id)
         if (idx === -1) {
@@ -190,10 +208,15 @@ export default async function handler(
   sendJson(res, 405, { error: 'Method not allowed' })
 }
 
+function toDbType(type: 'percentage' | 'fixed'): 'percent' | 'fixed' {
+  return type === 'fixed' ? 'fixed' : 'percent'
+}
+
 async function listCouponsNeon(): Promise<Coupon[]> {
   const rows = await query(
-    `SELECT id, code, discount_type AS type, discount_value AS value, min_order AS minOrder,
-            max_uses AS maxDiscount, expires_at AS expiresAt, is_active AS isActive, created_at AS createdAt
+    `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
+            max_discount AS "maxDiscount", max_uses AS "maxUses", expires_at AS "expiresAt",
+            is_active AS "isActive", created_at AS "createdAt"
      FROM public.coupons
      ORDER BY created_at DESC`
   )
@@ -204,9 +227,10 @@ async function listCouponsNeon(): Promise<Coupon[]> {
     value: Number(r.value ?? 0),
     minOrder: Number(r.minOrder ?? 0),
     maxDiscount: r.maxDiscount != null ? Number(r.maxDiscount) : null,
+    maxUses: r.maxUses != null ? Number(r.maxUses) : null,
     startsAt: null,
-    expiresAt: r.expiresAt != null ? String(r.expiresAt) : null,
+    expiresAt: r.expiresAt != null ? new Date(String(r.expiresAt)).toISOString() : null,
     isActive: Boolean(r.isActive),
-    createdAt: String(r.createdAt ?? new Date().toISOString())
+    createdAt: r.createdAt != null ? new Date(String(r.createdAt)).toISOString() : new Date().toISOString()
   }))
 }

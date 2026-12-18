@@ -17,6 +17,7 @@ import {
   rateLimit,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
 
 export default async function handler(
   req: ApiRequest,
@@ -24,7 +25,7 @@ export default async function handler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed } = rateLimit(ip, { limit: 30, windowMs: 60_000 })
   if (!allowed) {
     sendJson(res, 429, { error: 'Too many requests. Try again later.' })

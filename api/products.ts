@@ -11,6 +11,7 @@ import {
   setIdempotent,
   type ApiRequest
 } from './_utils.js'
+import { clientIp } from './_utils.js'
 
 import { pool, query } from './db.js'
 
@@ -95,7 +96,7 @@ export default async function productsHandler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed } = rateLimit(ip, { limit: 100, windowMs: 60_000 })
   if (!allowed) {
     sendJson(res, 429, { error: 'Too many requests. Try again later.' })
@@ -347,7 +348,7 @@ export async function contactHandler(
 ): Promise<void> {
   if (handleCorsPreflight(req, res)) return
 
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
+  const ip = clientIp(req)
   const { allowed } = rateLimit(ip, { limit: 20, windowMs: 60_000 })
   if (!allowed) {
     sendJson(res, 429, { error: 'Too many requests. Try again later.' })
@@ -414,12 +415,6 @@ export function healthHandler(_req: ApiRequest, res: ServerResponse): void {
   sendJson(res, 200, {
     status: 'ok',
     service: 'firstlook-menswear-api',
-    storage: neonConfigured() ? 'neon' : 'memory',
-    timestamp: new Date().toISOString(),
-    env: {
-      neon: Boolean(process.env.DATABASE_URL),
-      auth: Boolean(process.env.AUTH_SECRET),
-      payments: Boolean(process.env.RAZORPAY_KEY_ID)
-    }
+    timestamp: new Date().toISOString()
   })
 }

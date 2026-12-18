@@ -49,8 +49,21 @@ function getAuthSecret(): string {
   return secret
 }
 
-export function signToken(payload: Record<string, unknown>): string {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
+/** True on Vercel production / NODE_ENV=production. Used to refuse in-memory fallbacks. */
+export function isProduction(): boolean {
+  return process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production'
+}
+
+export const CUSTOMER_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
+export const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000
+
+export function signToken(
+  payload: Record<string, unknown>,
+  ttlMs: number = CUSTOMER_TOKEN_TTL_MS
+): string {
+  const encoded = Buffer.from(
+    JSON.stringify({ iat: Date.now(), exp: Date.now() + ttlMs, ...payload })
+  ).toString('base64url')
   const sig = crypto
     .createHmac('sha256', getAuthSecret())
     .update(encoded)
@@ -67,13 +80,17 @@ export function verifyToken(token: string): Record<string, unknown> | null {
       .createHmac('sha256', getAuthSecret())
       .update(encoded)
       .digest('base64url')
-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    const sigBuf = Buffer.from(sig)
+    const expBuf = Buffer.from(expected)
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       return null
     }
     const decoded = JSON.parse(
       Buffer.from(encoded, 'base64url').toString('utf8')
     ) as Record<string, unknown>
-    // Reject tokens issued before secret rotation (iat older than 30 days)
+    // Explicit expiry (new tokens), plus legacy cap: iat older than 30 days
+    const exp = Number(decoded.exp)
+    if (exp && Date.now() > exp) return null
     const iat = Number(decoded.iat)
     if (iat && Date.now() - iat > 30 * 24 * 60 * 60 * 1000) return null
     return decoded
@@ -248,17 +265,37 @@ export function setIdempotent(key: string, status: number, body: string): void {
 
 /* ---------------------------------------------------------------- CORS preflight */
 
+function allowedOrigin(req: ApiRequest): string {
+  /* Set SITE_ORIGIN (e.g. https://firstlook-mens-wear.vercel.app) to lock CORS down. */
+  const site = process.env.SITE_ORIGIN
+  if (!site) return '*'
+  const origin = req.headers.origin
+  return origin && origin === site ? origin : site
+}
+
 export function handleCorsPreflight(req: ApiRequest, res: ServerResponse): boolean {
+  const origin = allowedOrigin(req)
+  res.setHeader('Vary', 'Origin')
   if (req.method === 'OPTIONS') {
     res.statusCode = 204
-    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key')
     res.setHeader('Access-Control-Max-Age', '86400')
     res.end()
     return true
   }
-  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Origin', origin)
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key')
   return false
+}
+
+/* ---------------------------------------------------------------- Client IP */
+
+/** Vercel sets x-real-ip / the LAST x-forwarded-for hop itself; the first hop is client-controlled. */
+export function clientIp(req: ApiRequest): string {
+  const real = req.headers['x-real-ip']?.toString()
+  if (real) return real
+  const xff = req.headers['x-forwarded-for']?.toString().split(',').map((p) => p.trim()).filter(Boolean)
+  return xff?.[xff.length - 1] || 'unknown'
 }
