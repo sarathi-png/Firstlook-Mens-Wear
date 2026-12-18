@@ -1,0 +1,2196 @@
+From f6536734b3546e865c97ecbd2ff7395ff92feabb Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 07:58:49 +0530
+Subject: [PATCH] Harden orders, auth, coupons; lazy-load 3D and admin
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01JvfCjAGC5sAdvHemZC828F
+---
+ api/_utils.ts                        |  49 +-
+ api/analytics.ts                     |   3 +-
+ api/auth.ts                          | 108 +++-
+ api/categories.ts                    |   3 +-
+ api/coupons.ts                       |  50 +-
+ api/db.ts                            |   2 +-
+ api/images.ts                        |   3 +-
+ api/orders.ts                        | 320 +++++++++---
+ api/products.ts                      |  13 +-
+ api/webhooks.ts                      |   7 +-
+ neon/migration-2026-12-hardening.sql |  25 +
+ package-lock.json                    | 741 ++++-----------------------
+ package.json                         |   1 -
+ src/App.tsx                          |   6 +-
+ src/pages/Home.tsx                   |  10 +-
+ 15 files changed, 550 insertions(+), 791 deletions(-)
+ create mode 100644 neon/migration-2026-12-hardening.sql
+
+diff --git a/api/_utils.ts b/api/_utils.ts
+index 3d5366d..1fcd332 100644
+--- a/api/_utils.ts
++++ b/api/_utils.ts
+@@ -49,8 +49,21 @@ function getAuthSecret(): string {
+   return secret
+ }
+ 
+-export function signToken(payload: Record<string, unknown>): string {
+-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
++/** True on Vercel production / NODE_ENV=production. Used to refuse in-memory fallbacks. */
++export function isProduction(): boolean {
++  return process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production'
++}
++
++export const CUSTOMER_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
++export const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000
++
++export function signToken(
++  payload: Record<string, unknown>,
++  ttlMs: number = CUSTOMER_TOKEN_TTL_MS
++): string {
++  const encoded = Buffer.from(
++    JSON.stringify({ iat: Date.now(), exp: Date.now() + ttlMs, ...payload })
++  ).toString('base64url')
+   const sig = crypto
+     .createHmac('sha256', getAuthSecret())
+     .update(encoded)
+@@ -67,13 +80,17 @@ export function verifyToken(token: string): Record<string, unknown> | null {
+       .createHmac('sha256', getAuthSecret())
+       .update(encoded)
+       .digest('base64url')
+-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
++    const sigBuf = Buffer.from(sig)
++    const expBuf = Buffer.from(expected)
++    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+       return null
+     }
+     const decoded = JSON.parse(
+       Buffer.from(encoded, 'base64url').toString('utf8')
+     ) as Record<string, unknown>
+-    // Reject tokens issued before secret rotation (iat older than 30 days)
++    // Explicit expiry (new tokens), plus legacy cap: iat older than 30 days
++    const exp = Number(decoded.exp)
++    if (exp && Date.now() > exp) return null
+     const iat = Number(decoded.iat)
+     if (iat && Date.now() - iat > 30 * 24 * 60 * 60 * 1000) return null
+     return decoded
+@@ -248,17 +265,37 @@ export function setIdempotent(key: string, status: number, body: string): void {
+ 
+ /* ---------------------------------------------------------------- CORS preflight */
+ 
++function allowedOrigin(req: ApiRequest): string {
++  /* Set SITE_ORIGIN (e.g. https://firstlook-mens-wear.vercel.app) to lock CORS down. */
++  const site = process.env.SITE_ORIGIN
++  if (!site) return '*'
++  const origin = req.headers.origin
++  return origin && origin === site ? origin : site
++}
++
+ export function handleCorsPreflight(req: ApiRequest, res: ServerResponse): boolean {
++  const origin = allowedOrigin(req)
++  res.setHeader('Vary', 'Origin')
+   if (req.method === 'OPTIONS') {
+     res.statusCode = 204
+-    res.setHeader('Access-Control-Allow-Origin', '*')
++    res.setHeader('Access-Control-Allow-Origin', origin)
+     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key')
+     res.setHeader('Access-Control-Max-Age', '86400')
+     res.end()
+     return true
+   }
+-  res.setHeader('Access-Control-Allow-Origin', '*')
++  res.setHeader('Access-Control-Allow-Origin', origin)
+   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key')
+   return false
+ }
++
++/* ---------------------------------------------------------------- Client IP */
++
++/** Vercel sets x-real-ip / the LAST x-forwarded-for hop itself; the first hop is client-controlled. */
++export function clientIp(req: ApiRequest): string {
++  const real = req.headers['x-real-ip']?.toString()
++  if (real) return real
++  const xff = req.headers['x-forwarded-for']?.toString().split(',').map((p) => p.trim()).filter(Boolean)
++  return xff?.[xff.length - 1] || 'unknown'
++}
+diff --git a/api/analytics.ts b/api/analytics.ts
+index 51f7915..574b8af 100644
+--- a/api/analytics.ts
++++ b/api/analytics.ts
+@@ -13,6 +13,7 @@ import {
+   requireAdmin,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ import { pool, query } from './db.js'
+ 
+ const neonConfigured = () => Boolean(pool)
+@@ -53,7 +54,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 120, windowMs: 60_000 })
+   res.setHeader('X-RateLimit-Limit', '120')
+   res.setHeader('X-RateLimit-Remaining', String(remaining))
+diff --git a/api/auth.ts b/api/auth.ts
+index 2c054b4..7fe3aaa 100644
+--- a/api/auth.ts
++++ b/api/auth.ts
+@@ -1,5 +1,6 @@
+ import type { ServerResponse } from 'node:http'
+ import crypto from 'node:crypto'
++import bcrypt from 'bcryptjs'
+ import {
+   sendJson,
+   readJsonBody,
+@@ -11,20 +12,44 @@ import {
+   AdminLoginSchema,
+   handleCorsPreflight,
+   rateLimit,
++  isProduction,
++  ADMIN_TOKEN_TTL_MS,
+   idempotent,
+   setIdempotent,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
++import { pool, query } from './db.js'
+ 
+ /* Admin credentials must be configured via ADMIN_EMAIL / ADMIN_PASSWORD.
+    There is intentionally no hard-coded fallback credential. */
+ 
+-/* In-memory user store for the no-Neo fallback.
+-   In production, configure Neon Auth or keep this custom JWT store. */
++/* In-memory user store: LOCAL DEV ONLY (no DATABASE_URL). Production uses public.profiles. */
+ const users: Map<string, { id: string; email: string; passwordHash: string; role: string; createdAt: number }> = new Map()
+ 
+-function hashPassword(password: string): string {
+-  return crypto.createHash('sha256').update(password + process.env.AUTH_SECRET).digest('hex')
++const BCRYPT_ROUNDS = 10
++/* Pre-computed hash so login for unknown emails costs the same as for known ones. */
++const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', BCRYPT_ROUNDS)
++
++function safeEqual(a: string, b: string): boolean {
++  const ha = crypto.createHash('sha256').update(a).digest()
++  const hb = crypto.createHash('sha256').update(b).digest()
++  return crypto.timingSafeEqual(ha, hb)
++}
++
++type StoredUser = { id: string; email: string; passwordHash: string; role: string }
++
++async function findUser(email: string): Promise<StoredUser | null> {
++  if (pool) {
++    const r = await query(
++      'SELECT id, email, password_hash, role FROM public.profiles WHERE lower(email) = $1 LIMIT 1',
++      [email]
++    )
++    const row = r.rows[0] as { id: string; email: string; password_hash: string | null; role: string } | undefined
++    if (!row || !row.password_hash) return null
++    return { id: row.id, email: row.email, passwordHash: row.password_hash, role: row.role }
++  }
++  return Array.from(users.values()).find((u) => u.email === email) ?? null
+ }
+ 
+ export default async function handler(
+@@ -33,7 +58,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 30, windowMs: 60_000 })
+   res.setHeader('X-RateLimit-Limit', '30')
+   res.setHeader('X-RateLimit-Remaining', String(remaining))
+@@ -96,7 +121,9 @@ export default async function handler(
+         return
+       }
+ 
+-      if (email.trim().toLowerCase() !== expectedEmail.toLowerCase() || password !== expectedPassword) {
++      const emailOk = safeEqual(email.trim().toLowerCase(), expectedEmail.trim().toLowerCase())
++      const passOk = safeEqual(password, expectedPassword)
++      if (!emailOk || !passOk) {
+         sendJson(res, 401, { error: 'Invalid admin email or password' })
+         return
+       }
+@@ -104,9 +131,8 @@ export default async function handler(
+       const token = signToken({
+         sub: 'admin',
+         email: expectedEmail,
+-        role: 'admin',
+-        iat: Date.now()
+-      })
++        role: 'admin'
++      }, ADMIN_TOKEN_TTL_MS)
+ 
+       const response = {
+         token,
+@@ -128,25 +154,41 @@ export default async function handler(
+       }
+       const { email, password, full_name, phone } = validation.data
+ 
+-      const existing = Array.from(users.values()).find((u) => u.email === email.toLowerCase())
+-      if (existing) {
+-        sendJson(res, 409, { error: 'Email already registered' })
++      if (isProduction() && !pool) {
++        sendJson(res, 503, { error: 'Accounts are temporarily unavailable' })
+         return
+       }
++      const normEmail = email.trim().toLowerCase()
++      const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
++      let id: string = crypto.randomUUID()
++
++      if (pool) {
++        try {
++          const r = await query(
++            `INSERT INTO public.profiles (id, email, password_hash, full_name, phone, role)
++             VALUES ($1,$2,$3,$4,$5,'customer') RETURNING id`,
++            [id, normEmail, passwordHash, full_name ?? null, phone ?? null]
++          )
++          id = String((r.rows[0] as { id: string }).id)
++        } catch (err) {
++          if ((err as { code?: string }).code === '23505') {
++            sendJson(res, 409, { error: 'Email already registered' })
++            return
++          }
++          throw err
++        }
++      } else {
++        if (await findUser(normEmail)) {
++          sendJson(res, 409, { error: 'Email already registered' })
++          return
++        }
++        users.set(id, { id, email: normEmail, passwordHash, role: 'customer', createdAt: Date.now() })
++      }
+ 
+-      const id = crypto.randomUUID()
+-      users.set(id, {
+-        id,
+-        email: email.toLowerCase(),
+-        passwordHash: hashPassword(password),
+-        role: 'customer',
+-        createdAt: Date.now()
+-      })
+-
+-      const token = signToken({ sub: id, email: email.toLowerCase(), role: 'customer', iat: Date.now() })
++      const token = signToken({ sub: id, email: normEmail, role: 'customer' })
+       sendJson(res, 201, {
+         token,
+-        user: { id, email: email.toLowerCase(), role: 'customer', full_name, phone }
++        user: { id, email: normEmail, role: 'customer', full_name, phone }
+       })
+       return
+     }
+@@ -160,12 +202,17 @@ export default async function handler(
+         return
+       }
+       const { email, password } = validation.data
+-      const user = Array.from(users.values()).find((u) => u.email === email.toLowerCase())
+-      if (!user || user.passwordHash !== hashPassword(password)) {
++      if (isProduction() && !pool) {
++        sendJson(res, 503, { error: 'Accounts are temporarily unavailable' })
++        return
++      }
++      const user = await findUser(email.trim().toLowerCase())
++      const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH)
++      if (!user || !ok) {
+         sendJson(res, 401, { error: 'Invalid email or password' })
+         return
+       }
+-      const token = signToken({ sub: user.id, email: user.email, role: user.role, iat: Date.now() })
++      const token = signToken({ sub: user.id, email: user.email, role: user.role })
+       sendJson(res, 200, {
+         token,
+         user: { id: user.id, email: user.email, role: user.role }
+@@ -180,7 +227,12 @@ export default async function handler(
+     }
+ 
+     sendJson(res, 400, { error: 'Unknown action' })
+-  } catch {
+-    sendJson(res, 400, { error: 'Invalid request payload' })
++  } catch (err) {
++    if (err instanceof SyntaxError) {
++      sendJson(res, 400, { error: 'Invalid request payload' })
++      return
++    }
++    console.error('[api/auth] failed:', err)
++    sendJson(res, 500, { error: 'Something went wrong. Please try again.' })
+   }
+ }
+diff --git a/api/categories.ts b/api/categories.ts
+index da8e4d0..04995cf 100644
+--- a/api/categories.ts
++++ b/api/categories.ts
+@@ -13,6 +13,7 @@ import {
+   requireAdmin,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ import { pool, query } from './db.js'
+ 
+ const neonConfigured = () => Boolean(pool)
+@@ -46,7 +47,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 60, windowMs: 60_000 })
+   res.setHeader('X-RateLimit-Limit', '60')
+   res.setHeader('X-RateLimit-Remaining', String(remaining))
+diff --git a/api/coupons.ts b/api/coupons.ts
+index 7498ed8..1163c38 100644
+--- a/api/coupons.ts
++++ b/api/coupons.ts
+@@ -13,6 +13,7 @@ import {
+   requireAdmin,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ import { pool, query } from './db.js'
+ 
+ const neonConfigured = () => Boolean(pool)
+@@ -23,6 +24,7 @@ const CouponSchema = z.object({
+   value: z.number().positive(),
+   minOrder: z.number().nonnegative().default(0),
+   maxDiscount: z.number().nonnegative().optional(),
++  maxUses: z.number().int().positive().optional(),
+   startsAt: z.string().datetime().optional(),
+   expiresAt: z.string().datetime().optional(),
+   isActive: z.boolean().default(true)
+@@ -35,6 +37,7 @@ type Coupon = {
+   value: number
+   minOrder: number
+   maxDiscount?: number | null
++  maxUses?: number | null
+   startsAt?: string | null
+   expiresAt?: string | null
+   isActive: boolean
+@@ -50,7 +53,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 60, windowMs: 60_000 })
+   res.setHeader('X-RateLimit-Limit', '60')
+   res.setHeader('X-RateLimit-Remaining', String(remaining))
+@@ -88,6 +91,7 @@ export default async function handler(
+       value: body.value,
+       minOrder: Number(body.minOrder ?? 0),
+       maxDiscount: body.maxDiscount != null ? Number(body.maxDiscount) : null,
++      maxUses: body.maxUses ?? null,
+       startsAt: body.startsAt ?? null,
+       expiresAt: body.expiresAt ?? null,
+       isActive: Boolean(body.isActive ?? true),
+@@ -97,18 +101,23 @@ export default async function handler(
+       if (neonConfigured()) {
+         await query(
+           `INSERT INTO public.coupons
+-             (id, code, discount_type, discount_value, min_order, max_uses, expires_at, is_active, created_at)
+-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
++             (id, code, discount_type, discount_value, min_order, max_discount, max_uses, expires_at, is_active, created_at)
++           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+           [
+-            coupon.id, coupon.code, coupon.type, coupon.value, coupon.minOrder,
+-            coupon.maxDiscount, coupon.expiresAt, coupon.isActive, coupon.createdAt
++            coupon.id, coupon.code, toDbType(coupon.type), coupon.value, coupon.minOrder,
++            coupon.maxDiscount, coupon.maxUses, coupon.expiresAt, coupon.isActive, coupon.createdAt
+           ]
+         )
+       } else {
+         coupons.unshift(coupon)
+       }
+       sendJson(res, 201, { coupon, storage: neonConfigured() ? 'neon' : 'memory' })
+-    } catch {
++    } catch (err) {
++      if ((err as { code?: string }).code === '23505') {
++        sendJson(res, 409, { error: 'A coupon with this code already exists' })
++        return
++      }
++      console.error('[api/coupons] create failed:', err)
+       sendJson(res, 502, { error: 'Database unavailable' })
+     }
+     return
+@@ -136,17 +145,26 @@ export default async function handler(
+           sets.push(`${column} = $${values.length}`)
+         }
+         if (validation.data.code !== undefined) push('code', validation.data.code)
+-        if (validation.data.type !== undefined) push('discount_type', validation.data.type)
++        if (validation.data.type !== undefined) push('discount_type', toDbType(validation.data.type))
+         if (validation.data.value !== undefined) push('discount_value', validation.data.value)
+         if (validation.data.minOrder !== undefined) push('min_order', validation.data.minOrder)
+-        if (validation.data.maxDiscount !== undefined) push('max_uses', validation.data.maxDiscount)
++        if (validation.data.maxDiscount !== undefined) push('max_discount', validation.data.maxDiscount)
++        if (validation.data.maxUses !== undefined) push('max_uses', validation.data.maxUses)
+         if (validation.data.expiresAt !== undefined) push('expires_at', validation.data.expiresAt)
+         if (validation.data.isActive !== undefined) push('is_active', validation.data.isActive)
++        if (sets.length === 0) {
++          sendJson(res, 400, { error: 'No fields to update' })
++          return
++        }
+         values.push(id)
+-        await query(
++        const upd = await query(
+           `UPDATE public.coupons SET ${sets.join(', ')} WHERE id = $${values.length}`,
+           values
+         )
++        if (upd.rowCount === 0) {
++          sendJson(res, 404, { error: 'Coupon not found' })
++          return
++        }
+       } else {
+         const idx = coupons.findIndex((c) => c.id === id)
+         if (idx === -1) {
+@@ -190,10 +208,15 @@ export default async function handler(
+   sendJson(res, 405, { error: 'Method not allowed' })
+ }
+ 
++function toDbType(type: 'percentage' | 'fixed'): 'percent' | 'fixed' {
++  return type === 'fixed' ? 'fixed' : 'percent'
++}
++
+ async function listCouponsNeon(): Promise<Coupon[]> {
+   const rows = await query(
+-    `SELECT id, code, discount_type AS type, discount_value AS value, min_order AS minOrder,
+-            max_uses AS maxDiscount, expires_at AS expiresAt, is_active AS isActive, created_at AS createdAt
++    `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
++            max_discount AS "maxDiscount", max_uses AS "maxUses", expires_at AS "expiresAt",
++            is_active AS "isActive", created_at AS "createdAt"
+      FROM public.coupons
+      ORDER BY created_at DESC`
+   )
+@@ -204,9 +227,10 @@ async function listCouponsNeon(): Promise<Coupon[]> {
+     value: Number(r.value ?? 0),
+     minOrder: Number(r.minOrder ?? 0),
+     maxDiscount: r.maxDiscount != null ? Number(r.maxDiscount) : null,
++    maxUses: r.maxUses != null ? Number(r.maxUses) : null,
+     startsAt: null,
+-    expiresAt: r.expiresAt != null ? String(r.expiresAt) : null,
++    expiresAt: r.expiresAt != null ? new Date(String(r.expiresAt)).toISOString() : null,
+     isActive: Boolean(r.isActive),
+-    createdAt: String(r.createdAt ?? new Date().toISOString())
++    createdAt: r.createdAt != null ? new Date(String(r.createdAt)).toISOString() : new Date().toISOString()
+   }))
+ }
+diff --git a/api/db.ts b/api/db.ts
+index 5c54b6b..077a1da 100644
+--- a/api/db.ts
++++ b/api/db.ts
+@@ -17,7 +17,7 @@ if (!process.env.DATABASE_URL) {
+ export const pool = process.env.DATABASE_URL
+   ? new Pool({
+       connectionString: process.env.DATABASE_URL,
+-      ssl: { rejectUnauthorized: false },
++      ssl: { rejectUnauthorized: true }, // Neon serves publicly-trusted certs
+       max: 5,            // keep connections low for serverless
+       idleTimeoutMillis: 30_000,
+       connectionTimeoutMillis: 5_000
+diff --git a/api/images.ts b/api/images.ts
+index 7fdae07..4c89d7a 100644
+--- a/api/images.ts
++++ b/api/images.ts
+@@ -17,6 +17,7 @@ import {
+   rateLimit,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ 
+ export default async function handler(
+   req: ApiRequest,
+@@ -24,7 +25,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed } = rateLimit(ip, { limit: 30, windowMs: 60_000 })
+   if (!allowed) {
+     sendJson(res, 429, { error: 'Too many requests. Try again later.' })
+diff --git a/api/orders.ts b/api/orders.ts
+index e069382..a33a58c 100644
+--- a/api/orders.ts
++++ b/api/orders.ts
+@@ -9,11 +9,13 @@ import {
+   idempotent,
+   setIdempotent,
+   getBearerToken,
++  isProduction,
+   verifyToken,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ 
+-import { pool, query } from './db.js'
++import { pool, query, getClient } from './db.js'
+ 
+ const neonConfigured = () => Boolean(pool)
+ 
+@@ -45,7 +47,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed, remaining, resetAt } = rateLimit(ip, { limit: 60, windowMs: 60_000 })
+   res.setHeader('X-RateLimit-Limit', '60')
+   res.setHeader('X-RateLimit-Remaining', String(remaining))
+@@ -173,17 +175,14 @@ export default async function handler(
+     return
+   }
+ 
+-  const idempotencyKey = req.headers['idempotency-key']?.toString()
+-  if (idempotencyKey) {
+-    const hit = idempotent(idempotencyKey)
+-    if (hit && hit.response) {
+-      res.statusCode = hit.response.status
+-      res.setHeader('Content-Type', 'application/json')
+-      res.end(hit.response.body)
+-      return
+-    }
++  if (isProduction() && !neonConfigured()) {
++    console.error('[api/orders] DATABASE_URL is not configured in production')
++    sendJson(res, 503, { error: 'Orders are temporarily unavailable' })
++    return
+   }
+ 
++  const idempotencyKey = req.headers['idempotency-key']?.toString().slice(0, 100) || undefined
++
+   try {
+     const validation = await validateBody(req, OrderSchema)
+     if (!validation.ok) {
+@@ -193,99 +192,250 @@ export default async function handler(
+     }
+     const body = validation.data
+ 
+-    /* ---- Server-side price recompute (never trust client totals) ---- */
+-    const recomputedSubtotal = body.items.reduce(
+-      (sum, item) => sum + item.price * item.qty,
+-      0
+-    )
+-    const couponCode = (body.coupon || '').trim().toUpperCase()
+-    const discount = couponCode === 'FIRST10' ? Math.round(recomputedSubtotal * 0.1) : 0
+-    const delivery = 99
+-    const total = Math.max(0, recomputedSubtotal - discount + delivery)
++    if (neonConfigured()) {
++      try {
++        const result = await placeOrderNeon(body, idempotencyKey)
++        sendJson(res, 201, result)
++      } catch (err) {
++        if (err instanceof OrderError) {
++          sendJson(res, err.status, { error: err.message })
++        } else {
++          console.error('[api/orders] POST failed:', err)
++          sendJson(res, 502, { error: 'Could not place order. Please try again.' })
++        }
++      }
++      return
++    }
+ 
+-    const orderCode = `#FL-${new Date().getFullYear()}-${String(
+-      Math.floor(1000 + Math.random() * 9000)
+-    )}`
+-    const orderRecord = {
++    /* ---- Local-dev memory fallback (never reached in production) ---- */
++    if (idempotencyKey) {
++      const hit = idempotent(idempotencyKey)
++      if (hit.hit && hit.response) {
++        res.statusCode = hit.response.status
++        res.setHeader('Content-Type', 'application/json')
++        res.end(hit.response.body)
++        return
++      }
++    }
++    const subtotal = body.items.reduce((sum, item) => sum + item.price * item.qty, 0)
++    const code = (body.coupon || '').trim().toUpperCase()
++    const discount = code === 'FIRST10' ? Math.round(subtotal * 0.1) : 0
++    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
++    const orderCode = newOrderCode()
++    orders.unshift({
+       id: crypto.randomUUID(),
+       order_code: orderCode,
+       ...body,
+-      subtotal: recomputedSubtotal,
++      subtotal,
+       discount,
+-      delivery,
++      delivery: DELIVERY_FEE,
+       total,
+       status: 'confirmed',
+       createdAt: new Date().toISOString()
++    } as never)
++    const response = {
++      order: {
++        id: orderCode,
++        status: 'confirmed',
++        createdAt: new Date().toISOString(),
++        paymentMethod: body.paymentMethod,
++        total
++      },
++      storage: 'memory'
+     }
++    if (idempotencyKey) setIdempotent(idempotencyKey, 201, JSON.stringify(response))
++    sendJson(res, 201, response)
++  } catch {
++    sendJson(res, 400, { error: 'Invalid order payload' })
++  }
++}
+ 
+-    if (neonConfigured()) {
++/* ===================================================================== */
++
++const DELIVERY_FEE = 99
++const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
++
++class OrderError extends Error {
++  constructor(public status: number, message: string) {
++    super(message)
++  }
++}
++
++function newOrderCode(): string {
++  return `#FL-${new Date().getFullYear()}-${crypto.randomInt(100000, 1000000)}`
++}
++
++type OrderBody = import('zod').input<typeof OrderSchema>
++
++type OrderResponse = {
++  order: { id: string; status: string; createdAt: string; paymentMethod: string; total: number }
++  storage: 'neon'
++}
++
++/**
++ * Places an order in ONE transaction. Prices, names and SKUs come from the
++ * database (client-sent prices are ignored), stock is locked and decremented,
++ * the coupon is validated against the coupons table, and the idempotency key is
++ * enforced by a unique index so retries / double-clicks never create duplicates.
++ */
++async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise<OrderResponse> {
++  const existing = idempotencyKey ? await findByIdempotencyKey(idempotencyKey) : null
++  if (existing) return existing
++
++  const client = await getClient()
++  try {
++    await client.query('BEGIN')
++
++    /* ---- Resolve + price + reserve stock ---- */
++    const lines: Array<{
++      productId: string; name: string; sku: string; size: string; qty: number; unitPrice: number
++    }> = []
++    for (const item of body.items) {
++      const prod = await client.query(
++        UUID_RE.test(item.productId)
++          ? `SELECT id, sku, name, base_price, stock, sizes FROM public.products
++             WHERE is_active = true AND id = $1 FOR UPDATE`
++          : `SELECT id, sku, name, base_price, stock, sizes FROM public.products
++             WHERE is_active = true AND (sku = $1 OR slug = $1) FOR UPDATE`,
++        [item.productId]
++      )
++      const p = prod.rows[0] as
++        | { id: string; sku: string; name: string; base_price: string; stock: number; sizes: string[] | null }
++        | undefined
++      if (!p) throw new OrderError(400, `"${item.name}" is no longer available`)
++      if (p.sizes && p.sizes.length > 0 && !p.sizes.includes(item.size)) {
++        throw new OrderError(400, `Size ${item.size} is not available for "${p.name}"`)
++      }
++
++      const variant = await client.query(
++        'SELECT id, stock FROM public.product_variants WHERE product_id = $1 AND size = $2 FOR UPDATE',
++        [p.id, item.size]
++      )
++      const v = variant.rows[0] as { id: string; stock: number } | undefined
++      const available = v ? v.stock : p.stock
++      if (available < item.qty) {
++        throw new OrderError(
++          409,
++          available > 0
++            ? `Only ${available} left of "${p.name}" in size ${item.size}`
++            : `"${p.name}" in size ${item.size} is out of stock`
++        )
++      }
++      if (v) {
++        await client.query('UPDATE public.product_variants SET stock = stock - $1, updated_at = now() WHERE id = $2', [item.qty, v.id])
++        await client.query('UPDATE public.products SET stock = GREATEST(stock - $1, 0), sold = sold + $1, updated_at = now() WHERE id = $2', [item.qty, p.id])
++      } else {
++        await client.query('UPDATE public.products SET stock = stock - $1, sold = sold + $1, updated_at = now() WHERE id = $2', [item.qty, p.id])
++      }
++      lines.push({
++        productId: p.id, name: p.name, sku: p.sku, size: item.size,
++        qty: item.qty, unitPrice: Number(p.base_price)
++      })
++    }
++
++    const subtotal = lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
++
++    /* ---- Coupon (validated against DB, usage counted atomically) ---- */
++    let discount = 0
++    const couponCode = (body.coupon || '').trim().toUpperCase()
++    if (couponCode) {
++      const c = await client.query(
++        `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count, expires_at, is_active
++         FROM public.coupons WHERE code = $1 FOR UPDATE`,
++        [couponCode]
++      )
++      const row = c.rows[0] as Record<string, unknown> | undefined
++      const expired = row?.expires_at ? new Date(String(row.expires_at)) < new Date() : false
++      const exhausted = row?.max_uses != null && Number(row.used_count ?? 0) >= Number(row.max_uses)
++      if (!row || !row.is_active || expired || exhausted || subtotal < Number(row.min_order ?? 0)) {
++        throw new OrderError(400, 'This coupon is invalid, expired or not applicable to your order')
++      }
++      const value = Number(row.discount_value)
++      discount = row.discount_type === 'fixed' ? value : Math.round((subtotal * value) / 100)
++      if (row.max_discount != null) discount = Math.min(discount, Number(row.max_discount))
++      discount = Math.max(0, Math.min(discount, subtotal))
++      await client.query('UPDATE public.coupons SET used_count = used_count + 1 WHERE id = $1', [row.id])
++    }
++
++    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
++
++    /* ---- Insert order (retry on the rare order_code collision) ---- */
++    const orderId = crypto.randomUUID()
++    let orderCode = ''
++    let createdAt = new Date().toISOString()
++    for (let attempt = 0; attempt < 5; attempt++) {
++      orderCode = newOrderCode()
++      await client.query('SAVEPOINT order_insert')
+       try {
+-        await query(
++        const ins = await client.query(
+           `INSERT INTO public.orders
+              (id, order_code, customer_name, phone, email, address, city, pin_code,
+-              payment_method, subtotal, discount, delivery, total, coupon_code, status)
+-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
++              payment_method, payment_status, subtotal, discount, delivery, total,
++              coupon_code, status, idempotency_key)
++           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,'confirmed',$15)
++           RETURNING created_at`,
+           [
+-            orderRecord.id,
+-            orderCode,
+-            body.customerName,
+-            body.phone,
+-            body.email || null,
+-            `${body.address}, ${body.city} ${body.pinCode}`,
+-            body.city,
+-            body.pinCode,
+-            body.paymentMethod,
+-            recomputedSubtotal,
+-            discount,
+-            delivery,
+-            total,
+-            body.coupon || null,
+-            'confirmed'
++            orderId, orderCode, body.customerName.trim(), body.phone.trim(), body.email || null,
++            `${body.address.trim()}, ${body.city.trim()} ${body.pinCode.trim()}`,
++            body.city.trim(), body.pinCode.trim(), body.paymentMethod,
++            subtotal, discount, DELIVERY_FEE, total,
++            couponCode || null, idempotencyKey ?? null
+           ]
+         )
+-        // Insert order items. Only link product_id when it is a valid UUID so
+-        // carts persisted from the client-seed fallback still place orders.
+-        const isUuid = (value: string) =>
+-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+-        for (const item of body.items) {
+-          await query(
+-            `INSERT INTO public.order_items
+-               (order_id, product_id, product_name, sku, size, qty, unit_price, total_price)
+-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+-            [
+-              orderRecord.id,
+-              isUuid(item.productId) ? item.productId : null,
+-              item.name,
+-              null,
+-              item.size,
+-              item.qty,
+-              item.price,
+-              item.price * item.qty
+-            ]
+-          )
+-        }
+-      } catch {
+-        sendJson(res, 502, { error: 'Database unavailable' })
+-        return
++        createdAt = new Date(ins.rows[0].created_at).toISOString()
++        await client.query('RELEASE SAVEPOINT order_insert')
++        break
++      } catch (err) {
++        await client.query('ROLLBACK TO SAVEPOINT order_insert')
++        const e = err as { code?: string; constraint?: string }
++        if (e.code === '23505' && e.constraint?.includes('order_code') && attempt < 4) continue
++        throw err
+       }
+-    } else {
+-      orders.unshift(orderRecord as never)
+     }
+ 
+-    const response = {
+-      order: {
+-        id: orderCode,
+-        status: 'confirmed',
+-        createdAt: orderRecord.createdAt,
+-        paymentMethod: body.paymentMethod,
+-        total
+-      },
+-      storage: neonConfigured() ? 'neon' : 'memory'
++    for (const l of lines) {
++      await client.query(
++        `INSERT INTO public.order_items
++           (order_id, product_id, product_name, sku, size, qty, unit_price, total_price)
++         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
++        [orderId, l.productId, l.name, l.sku, l.size, l.qty, l.unitPrice, l.unitPrice * l.qty]
++      )
+     }
+-    const bodyStr = JSON.stringify(response)
+-    if (idempotencyKey) setIdempotent(idempotencyKey, 201, bodyStr)
+-    sendJson(res, 201, response)
+-  } catch {
+-    sendJson(res, 400, { error: 'Invalid order payload' })
++
++    await client.query('COMMIT')
++    return {
++      order: { id: orderCode, status: 'confirmed', createdAt, paymentMethod: body.paymentMethod, total },
++      storage: 'neon'
++    }
++  } catch (err) {
++    await client.query('ROLLBACK').catch(() => undefined)
++    /* Lost an idempotency race: another request already created this order. */
++    const e = err as { code?: string; constraint?: string }
++    if (e.code === '23505' && e.constraint?.includes('idempotency') && idempotencyKey) {
++      const again = await findByIdempotencyKey(idempotencyKey)
++      if (again) return again
++    }
++    throw err
++  } finally {
++    client.release()
++  }
++}
++
++async function findByIdempotencyKey(key: string): Promise<OrderResponse | null> {
++  const r = await query(
++    'SELECT order_code, status, created_at, payment_method, total FROM public.orders WHERE idempotency_key = $1',
++    [key]
++  )
++  const row = r.rows[0] as Record<string, unknown> | undefined
++  if (!row) return null
++  return {
++    order: {
++      id: String(row.order_code),
++      status: String(row.status),
++      createdAt: new Date(String(row.created_at)).toISOString(),
++      paymentMethod: String(row.payment_method),
++      total: Number(row.total)
++    },
++    storage: 'neon'
+   }
+ }
+diff --git a/api/products.ts b/api/products.ts
+index 858a628..0936550 100644
+--- a/api/products.ts
++++ b/api/products.ts
+@@ -11,6 +11,7 @@ import {
+   setIdempotent,
+   type ApiRequest
+ } from './_utils.js'
++import { clientIp } from './_utils.js'
+ 
+ import { pool, query } from './db.js'
+ 
+@@ -95,7 +96,7 @@ export default async function productsHandler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed } = rateLimit(ip, { limit: 100, windowMs: 60_000 })
+   if (!allowed) {
+     sendJson(res, 429, { error: 'Too many requests. Try again later.' })
+@@ -347,7 +348,7 @@ export async function contactHandler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed } = rateLimit(ip, { limit: 20, windowMs: 60_000 })
+   if (!allowed) {
+     sendJson(res, 429, { error: 'Too many requests. Try again later.' })
+@@ -414,12 +415,6 @@ export function healthHandler(_req: ApiRequest, res: ServerResponse): void {
+   sendJson(res, 200, {
+     status: 'ok',
+     service: 'firstlook-menswear-api',
+-    storage: neonConfigured() ? 'neon' : 'memory',
+-    timestamp: new Date().toISOString(),
+-    env: {
+-      neon: Boolean(process.env.DATABASE_URL),
+-      auth: Boolean(process.env.AUTH_SECRET),
+-      payments: Boolean(process.env.RAZORPAY_KEY_ID)
+-    }
++    timestamp: new Date().toISOString()
+   })
+ }
+diff --git a/api/webhooks.ts b/api/webhooks.ts
+index 28eab66..03f21f7 100644
+--- a/api/webhooks.ts
++++ b/api/webhooks.ts
+@@ -12,6 +12,7 @@
+ import type { ServerResponse } from 'node:http'
+ import crypto from 'node:crypto'
+ import { sendJson, rateLimit, handleCorsPreflight, type ApiRequest } from './_utils.js'
++import { clientIp } from './_utils.js'
+ 
+ const RAZORPAY_SECRET = process.env.RAZORPAY_KEY_SECRET || ''
+ 
+@@ -21,7 +22,9 @@ function verifyRazorpaySignature(body: string, signature: string): boolean {
+     .createHmac('sha256', RAZORPAY_SECRET)
+     .update(body)
+     .digest('hex')
+-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
++  const a = Buffer.from(signature)
++  const b = Buffer.from(expected)
++  return a.length === b.length && crypto.timingSafeEqual(a, b)
+ }
+ 
+ export default async function handler(
+@@ -30,7 +33,7 @@ export default async function handler(
+ ): Promise<void> {
+   if (handleCorsPreflight(req, res)) return
+ 
+-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || 'unknown'
++  const ip = clientIp(req)
+   const { allowed } = rateLimit(ip, { limit: 120, windowMs: 60_000 })
+   if (!allowed) {
+     sendJson(res, 429, { error: 'Too many requests' })
+diff --git a/neon/migration-2026-12-hardening.sql b/neon/migration-2026-12-hardening.sql
+new file mode 100644
+index 0000000..79d59b1
+--- /dev/null
++++ b/neon/migration-2026-12-hardening.sql
+@@ -0,0 +1,25 @@
++-- =============================================================================
++-- Hardening migration (Dec 2026). Run ONCE in the Neon SQL Editor BEFORE deploying
++-- the matching API changes. Safe to re-run.
++-- =============================================================================
++
++-- Persistent customer accounts (bcrypt hash)
++alter table public.profiles add column if not exists password_hash text;
++
++-- Coupons: proper max-discount cap (max_uses is now the usage limit only)
++alter table public.coupons add column if not exists max_discount numeric;
++
++-- Orders: DB-backed idempotency (in-memory store does not work on serverless)
++alter table public.orders add column if not exists idempotency_key text;
++create unique index if not exists orders_idempotency_key_uidx
++  on public.orders (idempotency_key) where idempotency_key is not null;
++
++-- Seed the coupon the storefront currently applies to every checkout.
++-- (No usage limit, to match current behaviour. Set max_uses / is_active to change it.)
++insert into public.coupons (code, discount_type, discount_value, min_order)
++values ('FIRST10', 'percent', 10, 0)
++on conflict (code) do nothing;
++
++-- Helpful indexes
++create index if not exists order_items_order_id_idx on public.order_items (order_id);
++create index if not exists orders_email_lower_idx on public.orders (lower(email));
+diff --git a/package-lock.json b/package-lock.json
+index 562be30..83f5b23 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -18,7 +18,6 @@
+         "react": "^19.2.0",
+         "react-dom": "^19.2.0",
+         "react-router-dom": "^7.1.0",
+-        "sharp": "^0.33.5",
+         "tailwindcss": "^4.2.1",
+         "three": "^0.187.0",
+         "zod": "^3.24.0"
+@@ -992,402 +991,12 @@
+         "url": "https://github.com/sponsors/nzakas"
+       }
+     },
+-    "node_modules/@img/sharp-darwin-arm64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.33.5.tgz",
+-      "integrity": "sha512-UT4p+iz/2H4twwAoLCqfA9UH5pI6DggwKEGuaPy7nCVQ8ZsiY5PIcrRvD1DzuY3qYL07NtIQcWnBSY/heikIFQ==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-darwin-arm64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-darwin-x64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.33.5.tgz",
+-      "integrity": "sha512-fyHac4jIc1ANYGRDxtiqelIbdWkIuQaI84Mv45KvGRRxSAa7o7d1ZKAOBaYbnepLC1WqxfpimdeWfvqqSGwR2Q==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-darwin-x64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-darwin-arm64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.0.4.tgz",
+-      "integrity": "sha512-XblONe153h0O2zuFfTAbQYAX2JhYmDHeWikp1LM9Hul9gVPjFY427k6dFEcOL72O01QxQsWi761svJ/ev9xEDg==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-darwin-x64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.0.4.tgz",
+-      "integrity": "sha512-xnGR8YuZYfJGmWPvmlunFaWJsb9T/AO2ykoP3Fz/0X5XV2aoYBPkX6xqCQvUTKKiLddarLaxpzNe+b1hjeWHAQ==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linux-arm": {
+-      "version": "1.0.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.0.5.tgz",
+-      "integrity": "sha512-gvcC4ACAOPRNATg/ov8/MnbxFDJqf/pDePbBnuBDcjsI8PssmjoKMAz4LtLaVi+OnSb5FK/yIOamqDwGmXW32g==",
+-      "cpu": [
+-        "arm"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linux-arm64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.0.4.tgz",
+-      "integrity": "sha512-9B+taZ8DlyyqzZQnoeIvDVR/2F4EbMepXMc/NdVbkzsJbzkUjhXv/70GQJ7tdLA4YJgNP25zukcxpX2/SueNrA==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linux-s390x": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.0.4.tgz",
+-      "integrity": "sha512-u7Wz6ntiSSgGSGcjZ55im6uvTrOxSIS8/dgoVMoiGE9I6JAfU50yH5BoDlYA1tcuGS7g/QNtetJnxA6QEsCVTA==",
+-      "cpu": [
+-        "s390x"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linux-x64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.0.4.tgz",
+-      "integrity": "sha512-MmWmQ3iPFZr0Iev+BAgVMb3ZyC4KeFc3jFxnNbEPas60e1cIfevbtuyf9nDGIzOaW9PdnDciJm+wFFaTlj5xYw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linuxmusl-arm64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.0.4.tgz",
+-      "integrity": "sha512-9Ti+BbTYDcsbp4wfYib8Ctm1ilkugkA/uscUn6UXK1ldpC1JjiXbLfFZtRlBhjPZ5o1NCLiDbg8fhUPKStHoTA==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "libc": [
+-        "musl"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-libvips-linuxmusl-x64": {
+-      "version": "1.0.4",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.0.4.tgz",
+-      "integrity": "sha512-viYN1KX9m+/hGkJtvYYp+CCLgnJXwiQB39damAO7WMdKWlIhmYTfHjwSbQeUK/20vY154mwezd9HflVFM1wVSw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "libc": [
+-        "musl"
+-      ],
+-      "license": "LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-linux-arm": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.33.5.tgz",
+-      "integrity": "sha512-JTS1eldqZbJxjvKaAkxhZmBqPRGmxgu+qFKSInv8moZ2AmT5Yib3EQ1c6gp493HvrvV8QgdOXdyaIBrhvFhBMQ==",
+-      "cpu": [
+-        "arm"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linux-arm": "1.0.5"
+-      }
+-    },
+-    "node_modules/@img/sharp-linux-arm64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.33.5.tgz",
+-      "integrity": "sha512-JMVv+AMRyGOHtO1RFBiJy/MBsgz0x4AWrT6QoEVVTyh1E39TrCUpTRI7mx9VksGX4awWASxqCYLCV4wBZHAYxA==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linux-arm64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-linux-s390x": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.33.5.tgz",
+-      "integrity": "sha512-y/5PCd+mP4CA/sPDKl2961b+C9d+vPAveS33s6Z3zfASk2j5upL6fXVPZi7ztePZ5CuH+1kW8JtvxgbuXHRa4Q==",
+-      "cpu": [
+-        "s390x"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linux-s390x": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-linux-x64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.33.5.tgz",
+-      "integrity": "sha512-opC+Ok5pRNAzuvq1AG0ar+1owsu842/Ab+4qvU879ippJBHvyY5n2mxF1izXqkPYlGuP/M556uh53jRLJmzTWA==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "libc": [
+-        "glibc"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linux-x64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-linuxmusl-arm64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.33.5.tgz",
+-      "integrity": "sha512-XrHMZwGQGvJg2V/oRSUfSAfjfPxO+4DkiRh6p2AFjLQztWUuY/o8Mq0eMQVIY7HJ1CDQUJlxGGZRw1a5bqmd1g==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "libc": [
+-        "musl"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linuxmusl-arm64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-linuxmusl-x64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.33.5.tgz",
+-      "integrity": "sha512-WT+d/cgqKkkKySYmqoZ8y3pxx7lx9vVejxW/W4DOFMYVSkErR+w7mf2u8m/y4+xHe7yY9DAXQMWQhpnMuFfScw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "libc": [
+-        "musl"
+-      ],
+-      "license": "Apache-2.0",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-libvips-linuxmusl-x64": "1.0.4"
+-      }
+-    },
+-    "node_modules/@img/sharp-wasm32": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.33.5.tgz",
+-      "integrity": "sha512-ykUW4LVGaMcU9lu9thv85CbRMAwfeadCJHRsg2GmeRa/cJxsVY9Rbd57JcMxBkKHag5U/x7TSBpScF4U8ElVzg==",
+-      "cpu": [
+-        "wasm32"
+-      ],
+-      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+-      "optional": true,
+-      "dependencies": {
+-        "@emnapi/runtime": "^1.2.0"
+-      },
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-win32-ia32": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.33.5.tgz",
+-      "integrity": "sha512-T36PblLaTwuVJ/zw/LaH0PdZkRz5rd3SmMHX8GSmR7vtNSP5Z6bQkExdSK7xGWyxLw4sUknBuugTelgw2faBbQ==",
+-      "cpu": [
+-        "ia32"
+-      ],
+-      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "win32"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
+-    },
+-    "node_modules/@img/sharp-win32-x64": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.33.5.tgz",
+-      "integrity": "sha512-MpY/o8/8kj+EcnxwvrP4aTJSWw/aZ7JIGR4aBeZkZw5B7/Jn+tY9/VNwtcoGmdT7GfggGIU4kygOMSbYnOrAbg==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+-      "optional": true,
+-      "os": [
+-        "win32"
+-      ],
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      }
++    "node_modules/@isaacs/nonrecursive-glob-match": {
++      "version": "1.1.8",
++      "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.8.tgz",
++      "integrity": "sha512-sm3aWXfsWRV8Q8EN1QAabxPrKoHPkqaXmjtCyMQQTcHCUMwHlddg9BJLJ0dChVyQZ9yEgo7o+hT5SrP+QR06ag==",
++      "dev": true,
++      "license": "BlueOak-1.0.0"
+     },
+     "node_modules/@jridgewell/gen-mapping": {
+       "version": "0.3.13",
+@@ -1441,9 +1050,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1545,9 +1151,6 @@
+       "cpu": [
+         "arm"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1561,9 +1164,6 @@
+       "cpu": [
+         "arm"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1577,9 +1177,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1593,9 +1190,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1609,9 +1203,6 @@
+       "cpu": [
+         "loong64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1625,9 +1216,6 @@
+       "cpu": [
+         "loong64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1641,9 +1229,6 @@
+       "cpu": [
+         "ppc64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1657,9 +1242,6 @@
+       "cpu": [
+         "ppc64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1673,9 +1255,6 @@
+       "cpu": [
+         "riscv64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1689,9 +1268,6 @@
+       "cpu": [
+         "riscv64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1705,9 +1281,6 @@
+       "cpu": [
+         "s390x"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1721,9 +1294,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1737,9 +1307,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1949,9 +1516,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1968,9 +1532,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -1987,9 +1548,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2006,9 +1564,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2292,17 +1847,17 @@
+       "license": "MIT"
+     },
+     "node_modules/@typescript-eslint/eslint-plugin": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/eslint-plugin/-/eslint-plugin-8.71.0.tgz",
+-      "integrity": "sha512-pqcS9c1HxZTHt7End4nXqd0s5lJrrFzrgCkKFJrsbUnaL6M3+6oBFZaslg6Gjsl3argl2DDRFROnXARaZ2e4Nw==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/eslint-plugin/-/eslint-plugin-8.76.0.tgz",
++      "integrity": "sha512-zZlTnZBaPtAuFcbFsFjUU5DcAj47rn4YH6I1gmIt9KqWYwsSjVDM6Sw/HlahpynfX/a2tTu3ybRCqUeuLMWS2g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "@eslint-community/regexpp": "^4.12.2",
+-        "@typescript-eslint/scope-manager": "8.71.0",
+-        "@typescript-eslint/type-utils": "8.71.0",
+-        "@typescript-eslint/utils": "8.71.0",
+-        "@typescript-eslint/visitor-keys": "8.71.0",
++        "@typescript-eslint/scope-manager": "8.76.0",
++        "@typescript-eslint/type-utils": "8.76.0",
++        "@typescript-eslint/utils": "8.76.0",
++        "@typescript-eslint/visitor-keys": "8.76.0",
+         "ignore": "^7.0.5",
+         "natural-compare": "^1.4.0",
+         "ts-api-utils": "^2.5.0"
+@@ -2315,15 +1870,15 @@
+         "url": "https://opencollective.com/typescript-eslint"
+       },
+       "peerDependencies": {
+-        "@typescript-eslint/parser": "^8.71.0",
++        "@typescript-eslint/parser": "^8.76.0",
+         "eslint": "^8.57.0 || ^9.0.0 || ^10.0.0",
+         "typescript": ">=4.8.4 <6.1.0"
+       }
+     },
+     "node_modules/@typescript-eslint/eslint-plugin/node_modules/ignore": {
+-      "version": "7.0.12",
+-      "resolved": "https://registry.npmjs.org/ignore/-/ignore-7.0.12.tgz",
+-      "integrity": "sha512-/8UvqAPU9DGTI9k4mxtf49U37Isfwr8Uts96+SBHIkFxPJnHS0Ew4f00sM4Scd8V8EjM0jUNtVDdv1kPdt35lg==",
++      "version": "7.0.18",
++      "resolved": "https://registry.npmjs.org/ignore/-/ignore-7.0.18.tgz",
++      "integrity": "sha512-bI/oTzsM5+A0ZoAToYlhqkGAsbmxf8P2umUxhZXW12h2OzBYmy5BqRITFzd7FIzbS7fK15X4t6JmyzXgzdel+g==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -2331,16 +1886,16 @@
+       }
+     },
+     "node_modules/@typescript-eslint/parser": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/parser/-/parser-8.71.0.tgz",
+-      "integrity": "sha512-CG4nPk1f2zc8yw4pALqHsFYH2hdo+h1T9daSp21+Hnxi9LOE3GT9hAfTKJCBXVNM2GmYs1eMEP615wPoeOgk3A==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/parser/-/parser-8.76.0.tgz",
++      "integrity": "sha512-3eGOjslPhz/9Z+UMVI7G/4zPc1PseTX6OufRtD9kdEOyTLNgisAAMFs/3AdMUHzigs+Cdnqz74CsOKJcSouk6g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/scope-manager": "8.71.0",
+-        "@typescript-eslint/types": "8.71.0",
+-        "@typescript-eslint/typescript-estree": "8.71.0",
+-        "@typescript-eslint/visitor-keys": "8.71.0",
++        "@typescript-eslint/scope-manager": "8.76.0",
++        "@typescript-eslint/types": "8.76.0",
++        "@typescript-eslint/typescript-estree": "8.76.0",
++        "@typescript-eslint/visitor-keys": "8.76.0",
+         "debug": "^4.4.3"
+       },
+       "engines": {
+@@ -2356,14 +1911,14 @@
+       }
+     },
+     "node_modules/@typescript-eslint/project-service": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/project-service/-/project-service-8.71.0.tgz",
+-      "integrity": "sha512-aABjw5rjBacYONVPaPiWOCjJu0vEF4a25iQuodlmQYL1trtLZ0X/y+2Vzl3BKI1odM4LnwLE1oUDXYp1wzx1TQ==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/project-service/-/project-service-8.76.0.tgz",
++      "integrity": "sha512-2gboj5OdZnSy8fa18oda9Tq1Ci12bkES1zKI1CGS3a2jHWaFQblglQdH6jbupOp7edEcEhrEG4Z03NaX4zEVpg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/tsconfig-utils": "^8.71.0",
+-        "@typescript-eslint/types": "^8.71.0",
++        "@typescript-eslint/tsconfig-utils": "^8.76.0",
++        "@typescript-eslint/types": "^8.76.0",
+         "debug": "^4.4.3"
+       },
+       "engines": {
+@@ -2378,14 +1933,14 @@
+       }
+     },
+     "node_modules/@typescript-eslint/scope-manager": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/scope-manager/-/scope-manager-8.71.0.tgz",
+-      "integrity": "sha512-gWF0BhUcnjZxSpLE8ngS/59n2SB0J3YqRxvX1+2aoRJk9hNtHSLOV+TcarFiOr5ipXm3yc1QrI4c9YZc8zyCxw==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/scope-manager/-/scope-manager-8.76.0.tgz",
++      "integrity": "sha512-KVbsme1Zf4klZYq/1gzE3J2jtE/k34FrFv/Fx7il62SkIaL+d+nMOKDK8fe4wuaDpcAFMWsV5lZQeCdpV6AKfA==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/types": "8.71.0",
+-        "@typescript-eslint/visitor-keys": "8.71.0"
++        "@typescript-eslint/types": "8.76.0",
++        "@typescript-eslint/visitor-keys": "8.76.0"
+       },
+       "engines": {
+         "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+@@ -2396,9 +1951,9 @@
+       }
+     },
+     "node_modules/@typescript-eslint/tsconfig-utils": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/tsconfig-utils/-/tsconfig-utils-8.71.0.tgz",
+-      "integrity": "sha512-Z1UlWHADEK2Mlb9NpWfDeSjqoZ5EyrOv4R3eQpbkzqn/EwaIdOpXXupEA1+0ZIOSJSZZDBHG0BrQyN8zUG6Pwg==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/tsconfig-utils/-/tsconfig-utils-8.76.0.tgz",
++      "integrity": "sha512-YMfqFYyL+K7X+yE2n+NTgDbctdSfZUF4WkAb0KUFskdY59JSxLWfes7H891oRsDnUbG2RJR3IOy/krOlUsvr4A==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -2413,15 +1968,15 @@
+       }
+     },
+     "node_modules/@typescript-eslint/type-utils": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/type-utils/-/type-utils-8.71.0.tgz",
+-      "integrity": "sha512-i8uO1qbdxeKgRnS5sCRt6On3/nfo2d2DwQe3Yvjx543zLy7r8ySqRuPPiIIXAhS03U0v5NfAFx+rUgxFzKKwNw==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/type-utils/-/type-utils-8.76.0.tgz",
++      "integrity": "sha512-Jg1Ssxg6AwIv9oHJ3KjH2UPM00SwCg457s2cVxRcdsuE6Mh1ufdpRgnjOlpKNaitfUHIcPreu1UVD2ZhVZLiEg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/types": "8.71.0",
+-        "@typescript-eslint/typescript-estree": "8.71.0",
+-        "@typescript-eslint/utils": "8.71.0",
++        "@typescript-eslint/types": "8.76.0",
++        "@typescript-eslint/typescript-estree": "8.76.0",
++        "@typescript-eslint/utils": "8.76.0",
+         "debug": "^4.4.3",
+         "ts-api-utils": "^2.5.0"
+       },
+@@ -2438,9 +1993,9 @@
+       }
+     },
+     "node_modules/@typescript-eslint/types": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/types/-/types-8.71.0.tgz",
+-      "integrity": "sha512-cJ4OoxPGWvFnBTnSZyaU+qJzGTqPTGJY+gDchj6cRyLRdmIdt4rcsE4twj+zPfrNiWuVi38wijHzShL++Z9atQ==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/types/-/types-8.76.0.tgz",
++      "integrity": "sha512-24hyaXm6fNuSu0vsfyRuhVRqh0EVlKEu0cSswcC2+j/1TwZgEkiP7ubE+u9D4NRO0HyUpdC/I6K+BrFfG4VU+g==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -2452,18 +2007,18 @@
+       }
+     },
+     "node_modules/@typescript-eslint/typescript-estree": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/typescript-estree/-/typescript-estree-8.71.0.tgz",
+-      "integrity": "sha512-PEEF4G5sLLWAS5BpPrUvms4ySZkiBQQZM4z+3ReI46axK5Vqr/vXBQatJQIZZOYdGyPUAKTtsrWzpqKuU+3DEw==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/typescript-estree/-/typescript-estree-8.76.0.tgz",
++      "integrity": "sha512-EMNEt7arO9LBf2STCerEOuEmw8MPdIt3LDBAbvPM3w4vSrJomCto6p2kZ4QGUvPH8dEV86FyHLeZ5hEJ3Yoj7g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/project-service": "8.71.0",
+-        "@typescript-eslint/tsconfig-utils": "8.71.0",
+-        "@typescript-eslint/types": "8.71.0",
+-        "@typescript-eslint/visitor-keys": "8.71.0",
++        "@typescript-eslint/project-service": "8.76.0",
++        "@typescript-eslint/tsconfig-utils": "8.76.0",
++        "@typescript-eslint/types": "8.76.0",
++        "@typescript-eslint/visitor-keys": "8.76.0",
+         "debug": "^4.4.3",
+-        "minimatch": "^10.2.2",
++        "minimatch": "^11.0.1",
+         "semver": "^7.7.3",
+         "tinyglobby": "^0.2.15",
+         "ts-api-utils": "^2.5.0"
+@@ -2476,7 +2031,17 @@
+         "url": "https://opencollective.com/typescript-eslint"
+       },
+       "peerDependencies": {
++        "@typescript/native": "npm:typescript@>=7.1.0-dev.20261009.1 || >=7.1.0-beta <7.1.0-dev",
++        "tsrs": ">=7.1.0-beta.tsrs2",
+         "typescript": ">=4.8.4 <6.1.0"
++      },
++      "peerDependenciesMeta": {
++        "@typescript/native": {
++          "optional": true
++        },
++        "tsrs": {
++          "optional": true
++        }
+       }
+     },
+     "node_modules/@typescript-eslint/typescript-estree/node_modules/balanced-match": {
+@@ -2490,9 +2055,9 @@
+       }
+     },
+     "node_modules/@typescript-eslint/typescript-estree/node_modules/brace-expansion": {
+-      "version": "5.0.12",
+-      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz",
+-      "integrity": "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==",
++      "version": "5.1.6",
++      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.6.tgz",
++      "integrity": "sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -2503,25 +2068,26 @@
+       }
+     },
+     "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch": {
+-      "version": "10.2.6",
+-      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.6.tgz",
+-      "integrity": "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==",
++      "version": "11.0.17",
++      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.17.tgz",
++      "integrity": "sha512-SdnhZOAOPrdJXUaAO1pFPHYX7qNmY7hqNPyPvIog8rB9hf4C0cHb0LIM6mAOK1dxZ/A+B3L4NrlfbXoZHkco1Q==",
+       "dev": true,
+       "license": "BlueOak-1.0.0",
+       "dependencies": {
+-        "brace-expansion": "^5.0.8"
++        "@isaacs/nonrecursive-glob-match": "^1.1.8",
++        "brace-expansion": "^5.0.12"
+       },
+       "engines": {
+-        "node": "18 || 20 || >=22"
++        "node": "20 || >=22"
+       },
+       "funding": {
+         "url": "https://github.com/sponsors/isaacs"
+       }
+     },
+     "node_modules/@typescript-eslint/typescript-estree/node_modules/semver": {
+-      "version": "7.8.5",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
+-      "integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==",
++      "version": "7.8.6",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
++      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+       "dev": true,
+       "license": "ISC",
+       "bin": {
+@@ -2532,16 +2098,16 @@
+       }
+     },
+     "node_modules/@typescript-eslint/utils": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/utils/-/utils-8.71.0.tgz",
+-      "integrity": "sha512-pKR/tEMVrXZG23UFKUn5BQf3zfmfk7KQceI2cGzywZ5nxM5Eu3hEJU1utjWzydtzBbcJAQhHN8iPCxobHpPcZQ==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/utils/-/utils-8.76.0.tgz",
++      "integrity": "sha512-jFiCteg98LbMXBmGG9/5LKd2o9YrM030MzvxST6mWAIZcVCAIqIqWq9R3OhUiglBWujn4DVwJid5dG3Afckq6g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "@eslint-community/eslint-utils": "^4.9.1",
+-        "@typescript-eslint/scope-manager": "8.71.0",
+-        "@typescript-eslint/types": "8.71.0",
+-        "@typescript-eslint/typescript-estree": "8.71.0"
++        "@typescript-eslint/scope-manager": "8.76.0",
++        "@typescript-eslint/types": "8.76.0",
++        "@typescript-eslint/typescript-estree": "8.76.0"
+       },
+       "engines": {
+         "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+@@ -2556,13 +2122,13 @@
+       }
+     },
+     "node_modules/@typescript-eslint/visitor-keys": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/@typescript-eslint/visitor-keys/-/visitor-keys-8.71.0.tgz",
+-      "integrity": "sha512-8eQ9R218XORK+KLosnf4bu/QsUXvUyVwTbArg7/0NMB1Pu87OJKvj4nhFblkYE8gQV73mW1dx1ptlPCkwRGa7A==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/@typescript-eslint/visitor-keys/-/visitor-keys-8.76.0.tgz",
++      "integrity": "sha512-6UpwGN+GRJHab+ultfBzfKzUMZL4yaRAWvcpZt/l8ZavFItPL25s+c+NmhkodlvngWmvVcrWMG6/g+aRClQmjg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/types": "8.71.0",
++        "@typescript-eslint/types": "8.76.0",
+         "eslint-visitor-keys": "^5.0.0"
+       },
+       "engines": {
+@@ -2944,23 +2510,11 @@
+         "node": ">= 16"
+       }
+     },
+-    "node_modules/color": {
+-      "version": "4.2.3",
+-      "resolved": "https://registry.npmjs.org/color/-/color-4.2.3.tgz",
+-      "integrity": "sha512-1rXeuUUiGGrykh+CeBdu5Ie7OJwinCgQY0bc7GCRxy5xVHy+moaqkpL/jqQq0MtQOeYcrqEz4abc5f0KtU7W4A==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "color-convert": "^2.0.1",
+-        "color-string": "^1.9.0"
+-      },
+-      "engines": {
+-        "node": ">=12.5.0"
+-      }
+-    },
+     "node_modules/color-convert": {
+       "version": "2.0.1",
+       "resolved": "https://registry.npmjs.org/color-convert/-/color-convert-2.0.1.tgz",
+       "integrity": "sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==",
++      "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "color-name": "~1.1.4"
+@@ -2973,18 +2527,9 @@
+       "version": "1.1.4",
+       "resolved": "https://registry.npmjs.org/color-name/-/color-name-1.1.4.tgz",
+       "integrity": "sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==",
++      "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/color-string": {
+-      "version": "1.9.1",
+-      "resolved": "https://registry.npmjs.org/color-string/-/color-string-1.9.1.tgz",
+-      "integrity": "sha512-shrVawQFojnZv6xM40anx4CkoDP+fZsw/ZerEMsW/pyzsRbElpsL/DBVW7q3ExxwusdNXI3lXpuhEZkzs8p5Eg==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "color-name": "^1.0.0",
+-        "simple-swizzle": "^0.2.2"
+-      }
+-    },
+     "node_modules/concat-map": {
+       "version": "0.0.1",
+       "resolved": "https://registry.npmjs.org/concat-map/-/concat-map-0.0.1.tgz",
+@@ -3013,9 +2558,9 @@
+       }
+     },
+     "node_modules/cross-spawn": {
+-      "version": "7.0.6",
+-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -3671,12 +3216,6 @@
+         "node": ">=0.8.19"
+       }
+     },
+-    "node_modules/is-arrayish": {
+-      "version": "0.3.4",
+-      "resolved": "https://registry.npmjs.org/is-arrayish/-/is-arrayish-0.3.4.tgz",
+-      "integrity": "sha512-m6UrgzFVUYawGBh1dUsWR5M2Clqic9RVXC/9f8ceNlv2IcO9j9J/z8UoCLPqtsPBFNzEpfR3xftohbfqDx8EQA==",
+-      "license": "MIT"
+-    },
+     "node_modules/is-extglob": {
+       "version": "2.1.1",
+       "resolved": "https://registry.npmjs.org/is-extglob/-/is-extglob-2.1.1.tgz",
+@@ -3962,9 +3501,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -3985,9 +3521,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -4008,9 +3541,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -4031,9 +3561,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -4700,9 +4227,9 @@
+       "license": "MIT"
+     },
+     "node_modules/semver": {
+-      "version": "6.3.1",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.1.tgz",
+-      "integrity": "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==",
++      "version": "6.3.2",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.2.tgz",
++      "integrity": "sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==",
+       "dev": true,
+       "license": "ISC",
+       "bin": {
+@@ -4715,57 +4242,6 @@
+       "integrity": "sha512-irZHtTqurLna57KQG/s+fzOwv/J6XSH4cs8M/vsrY3uCaQ3S6+QJguAH0WdN47SXlk82voMZ4naWMQf8fdEoIg==",
+       "license": "MIT"
+     },
+-    "node_modules/sharp": {
+-      "version": "0.33.5",
+-      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.33.5.tgz",
+-      "integrity": "sha512-haPVm1EkS9pgvHrQ/F3Xy+hgcuMV0Wm9vfIBSiwZ05k+xgb0PkBQpGsAA/oWdDobNaZTH5ppvHtzCFbnSEwHVw==",
+-      "hasInstallScript": true,
+-      "license": "Apache-2.0",
+-      "dependencies": {
+-        "color": "^4.2.3",
+-        "detect-libc": "^2.0.3",
+-        "semver": "^7.6.3"
+-      },
+-      "engines": {
+-        "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
+-      },
+-      "funding": {
+-        "url": "https://opencollective.com/libvips"
+-      },
+-      "optionalDependencies": {
+-        "@img/sharp-darwin-arm64": "0.33.5",
+-        "@img/sharp-darwin-x64": "0.33.5",
+-        "@img/sharp-libvips-darwin-arm64": "1.0.4",
+-        "@img/sharp-libvips-darwin-x64": "1.0.4",
+-        "@img/sharp-libvips-linux-arm": "1.0.5",
+-        "@img/sharp-libvips-linux-arm64": "1.0.4",
+-        "@img/sharp-libvips-linux-s390x": "1.0.4",
+-        "@img/sharp-libvips-linux-x64": "1.0.4",
+-        "@img/sharp-libvips-linuxmusl-arm64": "1.0.4",
+-        "@img/sharp-libvips-linuxmusl-x64": "1.0.4",
+-        "@img/sharp-linux-arm": "0.33.5",
+-        "@img/sharp-linux-arm64": "0.33.5",
+-        "@img/sharp-linux-s390x": "0.33.5",
+-        "@img/sharp-linux-x64": "0.33.5",
+-        "@img/sharp-linuxmusl-arm64": "0.33.5",
+-        "@img/sharp-linuxmusl-x64": "0.33.5",
+-        "@img/sharp-wasm32": "0.33.5",
+-        "@img/sharp-win32-ia32": "0.33.5",
+-        "@img/sharp-win32-x64": "0.33.5"
+-      }
+-    },
+-    "node_modules/sharp/node_modules/semver": {
+-      "version": "7.8.6",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+-      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+-      "license": "ISC",
+-      "bin": {
+-        "semver": "bin/semver.js"
+-      },
+-      "engines": {
+-        "node": ">=10"
+-      }
+-    },
+     "node_modules/shebang-command": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
+@@ -4796,15 +4272,6 @@
+       "dev": true,
+       "license": "ISC"
+     },
+-    "node_modules/simple-swizzle": {
+-      "version": "0.2.4",
+-      "resolved": "https://registry.npmjs.org/simple-swizzle/-/simple-swizzle-0.2.4.tgz",
+-      "integrity": "sha512-nAu1WFPQSMNr2Zn9PGSZK9AGn4t/y97lEm+MXTtUDwfP0ksAIX4nO+6ruD9Jwut4C49SB1Ws+fbXsm/yScWOHw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "is-arrayish": "^0.3.1"
+-      }
+-    },
+     "node_modules/source-map-js": {
+       "version": "1.2.2",
+       "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.2.tgz",
+@@ -5017,16 +4484,16 @@
+       }
+     },
+     "node_modules/typescript-eslint": {
+-      "version": "8.71.0",
+-      "resolved": "https://registry.npmjs.org/typescript-eslint/-/typescript-eslint-8.71.0.tgz",
+-      "integrity": "sha512-fBdHYiqQ14RW6mOMXD14Svn82ZsCYAoQSzGRzyEjR59S5A2Krh/l7fGTOQ7iCr8gGy/mHVXtEF7s5fgjEdV0Pw==",
++      "version": "8.76.0",
++      "resolved": "https://registry.npmjs.org/typescript-eslint/-/typescript-eslint-8.76.0.tgz",
++      "integrity": "sha512-PWauS8t9tmFysH7JwtWPnRc7Pw2B+b8v6YvqCJJFu4q6Sl5j42yIU3eCopRdEuH+H6O19G9esYBn0A1Xlcbq0g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@typescript-eslint/eslint-plugin": "8.71.0",
+-        "@typescript-eslint/parser": "8.71.0",
+-        "@typescript-eslint/typescript-estree": "8.71.0",
+-        "@typescript-eslint/utils": "8.71.0"
++        "@typescript-eslint/eslint-plugin": "8.76.0",
++        "@typescript-eslint/parser": "8.76.0",
++        "@typescript-eslint/typescript-estree": "8.76.0",
++        "@typescript-eslint/utils": "8.76.0"
+       },
+       "engines": {
+         "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+@@ -5088,9 +4555,9 @@
+       }
+     },
+     "node_modules/vite": {
+-      "version": "7.3.6",
+-      "resolved": "https://registry.npmjs.org/vite/-/vite-7.3.6.tgz",
+-      "integrity": "sha512-4XP60spRGjSZFf1qYH+dJIkK2znL3zQfl9KkOV9MkkRR/3Dls0dxaBsQPTloEc5BLXWPL9vsOxopxyKoMmDueg==",
++      "version": "7.3.8",
++      "resolved": "https://registry.npmjs.org/vite/-/vite-7.3.8.tgz",
++      "integrity": "sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==",
+       "license": "MIT",
+       "dependencies": {
+         "esbuild": "^0.27.0 || ^0.28.0",
+diff --git a/package.json b/package.json
+index bbb4125..0bd550b 100644
+--- a/package.json
++++ b/package.json
+@@ -24,7 +24,6 @@
+     "react": "^19.2.0",
+     "react-dom": "^19.2.0",
+     "react-router-dom": "^7.1.0",
+-    "sharp": "^0.33.5",
+     "tailwindcss": "^4.2.1",
+     "three": "^0.187.0",
+     "zod": "^3.24.0"
+diff --git a/src/App.tsx b/src/App.tsx
+index 005bbb6..a7c4e23 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -10,7 +10,7 @@
+  * there to avoid duplicate chrome. All other routes keep the standard shell.
+  */
+ import type { ReactNode } from 'react'
+-import { useEffect } from 'react'
++import { Suspense, lazy, useEffect } from 'react'
+ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+ import { AuthProvider } from '@/contexts/AuthContext'
+ import { CartProvider } from '@/contexts/CartContext'
+@@ -27,7 +27,7 @@ import OrderConfirmed from '@/pages/OrderConfirmed'
+ import Contact from '@/pages/Contact'
+ import Account from '@/pages/Account'
+ import Auth from '@/pages/Auth'
+-import Admin from '@/pages/Admin'
++const Admin = lazy(() => import('@/pages/Admin'))
+ import { trackEvent } from '@/lib/api'
+ 
+ function AppShell({ children }: { children: ReactNode }) {
+@@ -65,7 +65,7 @@ export default function App() {
+                 <Route path="/contact" element={<Contact />} />
+                 <Route path="/account" element={<Account />} />
+                 <Route path="/auth" element={<Auth />} />
+-                <Route path="/admin" element={<Admin />} />
++                <Route path="/admin" element={<Suspense fallback={<div className="min-h-screen bg-[#080808]" />}><Admin /></Suspense>} />
+                 <Route path="/admin/login" element={<Navigate to="/auth?mode=admin" replace />} />
+                 <Route path="*" element={<Navigate to="/" replace />} />
+               </Routes>
+diff --git a/src/pages/Home.tsx b/src/pages/Home.tsx
+index 516e2dd..f8e92ae 100644
+--- a/src/pages/Home.tsx
++++ b/src/pages/Home.tsx
+@@ -8,10 +8,12 @@
+  * state; the global Navbar/Footer are hidden for this route in App.tsx so
+  * the landing page stays a single immersive screen as designed.
+  */
+-import { useState } from 'react'
++import { Suspense, lazy, useState } from 'react'
+ import { Link, useLocation } from 'react-router-dom'
+ import { Menu, ShoppingBag, User, X } from 'lucide-react'
+-import { ShowroomStage } from '@/components/ThreeShowroom'
++const ShowroomStage = lazy(() =>
++  import('@/components/ThreeShowroom').then((m) => ({ default: m.ShowroomStage }))
++)
+ import { SeaWavesEffect } from '@/components/SeaWavesEffect'
+ import { useAuth } from '@/contexts/AuthContext'
+ import { useCart } from '@/contexts/CartContext'
+@@ -132,7 +134,9 @@ export default function Home() {
+         aria-label="First Look 3D menswear showroom"
+         className="relative flex min-h-[100svh] w-full items-center overflow-hidden bg-[#080808]"
+       >
+-        <ShowroomStage />
++        <Suspense fallback={<div className="absolute inset-0 bg-[#080808]" aria-hidden="true" />}>
++          <ShowroomStage />
++        </Suspense>
+ 
+         {/* Sea waves mouse-tracking ripple effect */}
+         <SeaWavesEffect />
+-- 
+2.43.0
+

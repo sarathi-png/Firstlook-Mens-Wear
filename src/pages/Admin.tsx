@@ -1591,7 +1591,7 @@ function AdminCategories() {
   }
 
   return (
-    <div>
+    <>
       <div className="flex items-center justify-between mb-4">
         <div>
           <h1 className="bebas text-[24px] tracking-wide">CATEGORY MANAGEMENT</h1>
@@ -1606,9 +1606,8 @@ function AdminCategories() {
         </button>
       </div>
 
-      {editingId && (
-        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
-          <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Category' : 'Create Category'}</h2>
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
+        <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Category' : 'Create Category'}</h2>
           <form onSubmit={handleSave} className="space-y-3">
             <div className="grid md:grid-cols-2 gap-3">
               <div>
@@ -1689,11 +1688,10 @@ function AdminCategories() {
             </div>
           </form>
         </div>
-      )}
 
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold">Categories</h2>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold">Categories</h2>
           {error && <span className="text-xs text-red-400">{error}</span>}
         </div>
         {categories.length === 0 ? (
@@ -1764,7 +1762,7 @@ function AdminCategories() {
         )}
         {saved && <div className="mt-3 text-xs text-emerald-400">{saved}</div>}
       </div>
-    </div>
+    </>
   )
 }
 
@@ -1906,9 +1904,8 @@ function AdminOffers() {
         </button>
       </div>
 
-      {editingId && (
-        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
-          <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Coupon' : 'Create Coupon'}</h2>
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
+        <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Coupon' : 'Create Coupon'}</h2>
           <form onSubmit={handleSave} className="space-y-3">
             <div className="grid md:grid-cols-2 gap-3">
               <div>
@@ -1993,11 +1990,10 @@ function AdminOffers() {
             </div>
           </form>
         </div>
-      )}
 
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold">Active Coupons</h2>
+        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold">Active Coupons</h2>
           {error && <span className="text-xs text-red-400">{error}</span>}
         </div>
         {coupons.length === 0 ? (
