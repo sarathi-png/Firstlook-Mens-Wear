@@ -7,18 +7,17 @@ import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
 import { trackEvent } from '@/lib/api'
-import { Truck, RefreshCw, ShieldCheck, Phone, MapPin } from 'lucide-react'
+import { Truck, RefreshCw, MapPin } from 'lucide-react'
 import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
 
-type PaymentMethod = 'UPI' | 'COD' | 'ONLINE'
+type PaymentMethod = 'COD'
 
 export default function Checkout() {
   const { showToast } = useToast()
   const navigate = useNavigate()
   const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
-  const discount = Math.round(subtotal * 0.1)
   const delivery = 99
-  const total = subtotal - discount + delivery
+  const total = subtotal + delivery
 
   const [checkoutForm, setCheckoutForm] = useState({
     fullName: '',
@@ -29,9 +28,10 @@ export default function Checkout() {
     pinCode: ''
   })
   const [country, setCountry] = useState<typeof DEFAULT_COUNTRY>(DEFAULT_COUNTRY)
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD')
   const [orderPlaced, setOrderPlaced] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [coupon, setCoupon] = useState('')
 
   useEffect(() => {
     if (cart.length === 0 && !orderPlaced) {
@@ -76,10 +76,10 @@ export default function Checkout() {
           price: c.product.price
         })),
         subtotal,
-        discount,
+        discount: 0,
         delivery,
         total,
-        coupon: 'FIRST10'
+        coupon: coupon.trim() || undefined
       })
       if (order) {
         navigate('/order-confirmed', { replace: true, state: { order } })
@@ -172,6 +172,18 @@ export default function Checkout() {
                   className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
                 />
               </div>
+              <div className="md:col-span-2">
+                <label htmlFor="checkout-coupon" className="text-[11px] tracking-[0.12em] text-[#A1A1A1] uppercase block mb-1">
+                  Coupon Code (optional)
+                </label>
+                <input
+                  id="checkout-coupon"
+                  value={coupon}
+                  onChange={(e) => setCoupon(e.target.value)}
+                  autoComplete="off"
+                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                />
+              </div>
             </div>
           </div>
 
@@ -221,26 +233,19 @@ export default function Checkout() {
           <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
             <h3 className="text-sm font-semibold tracking-wide mb-4">3. PAYMENT METHOD</h3>
             <div className="space-y-3">
-              {[
-                { value: 'UPI', label: 'UPI / PhonePe / GPay', icon: <Phone className="w-4 h-4" /> },
-                { value: 'COD', label: 'Cash on Delivery', icon: <MapPin className="w-4 h-4" /> },
-                { value: 'ONLINE', label: 'Credit / Debit Card', icon: <ShieldCheck className="w-4 h-4" /> }
-              ].map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setPaymentMethod(opt.value as PaymentMethod)}
-                  aria-pressed={paymentMethod === opt.value}
-                  className={`w-full flex items-center gap-3 px-4 py-3 border rounded text-left transition-colors ${
-                    paymentMethod === opt.value
-                      ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
-                      : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/20'
-                  }`}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('COD')}
+                aria-pressed={paymentMethod === 'COD'}
+                className={`w-full flex items-center gap-3 px-4 py-3 border rounded text-left transition-colors ${
+                  paymentMethod === 'COD'
+                    ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                    : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/20'
+                }`}
+              >
+                <MapPin className="w-4 h-4" />
+                <span>Cash on Delivery</span>
+              </button>
             </div>
           </div>
 
@@ -266,8 +271,8 @@ export default function Checkout() {
               <span>₹{subtotal.toLocaleString('en-IN')}</span>
             </div>
             <div className="flex justify-between text-emerald-400">
-              <span>Discount (FIRST10)</span>
-              <span>-₹{discount.toLocaleString('en-IN')}</span>
+              <span>Discount ({coupon || '—'})</span>
+              <span>-₹{0}</span>
             </div>
             <div className="flex justify-between text-[#A1A1A1]">
               <span>Delivery</span>
@@ -286,10 +291,6 @@ export default function Checkout() {
             <div className="bg-[#141414] border border-[#1C1C1C] py-3">
               <RefreshCw className="w-5 h-5 mx-auto text-[#C6A66B]" />
               <div className="text-[11px] mt-1">7-Day Return</div>
-            </div>
-            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
-              <ShieldCheck className="w-5 h-5 mx-auto text-[#C6A66B]" />
-              <div className="text-[11px] mt-1">Secure Pay</div>
             </div>
           </div>
           <Link

@@ -10,23 +10,20 @@ export default function Cart() {
   const navigate = useNavigate()
   const { cart, setQty, remove, cartCount } = useCart()
   const subtotal = cart.reduce((a, b) => a + b.product.price * b.qty, 0)
-  const [coupon, setCoupon] = useState('FIRST10')
-  const [couponApplied, setCouponApplied] = useState(true)
+  const [coupon, setCoupon] = useState('')
+  const [couponApplied, setCouponApplied] = useState(false)
   const [couponMessage, setCouponMessage] = useState<string | null>(null)
-  const discount = couponApplied ? Math.round(subtotal * 0.1) : 0
   const delivery = 99
-  const total = subtotal - discount + delivery
+  const total = subtotal + delivery
 
   const applyCoupon = () => {
     const code = coupon.trim().toUpperCase()
-    if (code === 'FIRST10') {
+    if (code) {
       setCouponApplied(true)
-      setCouponMessage('FIRST10 applied — 10% off your order.')
+      setCouponMessage(`"${coupon.trim()}" applied — discount will be confirmed at checkout.`)
     } else {
       setCouponApplied(false)
-      setCouponMessage(
-        code ? `"${coupon.trim()}" is not a valid coupon code.` : 'Enter a coupon code.'
-      )
+      setCouponMessage('Enter a coupon code.')
     }
   }
 
@@ -91,8 +88,8 @@ export default function Cart() {
           )}
           <div className="space-y-2 text-sm mb-6">
             <div className="flex justify-between text-[#A1A1A1]"><span>Subtotal</span><span>₹{subtotal.toLocaleString()}</span></div>
-            {couponApplied && (
-              <div className="flex justify-between text-emerald-400"><span>Discount (FIRST10)</span><span>-₹{discount.toLocaleString()}</span></div>
+            {couponApplied && coupon && (
+              <div className="flex justify-between text-emerald-400"><span>Discount ({coupon})</span><span>-₹0</span></div>
             )}
             <div className="flex justify-between text-[#A1A1A1]"><span>Delivery</span><span>₹{delivery.toLocaleString()}</span></div>
             <div className="flex justify-between font-bold border-t border-[#1C1C1C] pt-3 mt-3"><span>Total</span><span>₹{total.toLocaleString()}</span></div>
