@@ -24,19 +24,41 @@ export function sendJson(
   res.end(JSON.stringify(data))
 }
 
+const PARSED_BODY = Symbol('firstlook.parsedBody')
+
 export async function readJsonBody<T = Record<string, unknown>>(
   req: ApiRequest
 ): Promise<T> {
+  const holder = req as unknown as Record<symbol, unknown>
+  if (holder[PARSED_BODY] !== undefined) {
+    return holder[PARSED_BODY] as T
+  }
+
+  let parsed: T
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
-    return req.body as T
+    parsed = req.body as T
+  } else if (typeof req.body === 'string' || Buffer.isBuffer(req.body)) {
+    /* Some runtimes hand the raw body over as a string/Buffer with the stream
+       already consumed — use it directly instead of re-reading the request. */
+    const raw = (Buffer.isBuffer(req.body) ? req.body.toString('utf8') : req.body).trim()
+    parsed = raw ? (JSON.parse(raw) as T) : ({} as T)
+  } else {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim()
+    parsed = raw ? (JSON.parse(raw) as T) : ({} as T)
   }
-  const chunks: Buffer[] = []
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+
+  /* Handlers call readJsonBody once directly and again via validateBody(req, schema).
+     Cache the parsed body on the request so the stream is only read once. */
+  try {
+    Object.defineProperty(req, PARSED_BODY, { value: parsed, configurable: true })
+  } catch {
+    /* non-extensible request object: the body was still parsed successfully */
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {} as T
-  return JSON.parse(raw) as T
+  return parsed
 }
 
 /* ---------------------------------------------------------------- Auth (JWT) */
