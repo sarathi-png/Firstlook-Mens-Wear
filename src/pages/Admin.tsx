@@ -17,8 +17,10 @@ import {
   fetchCustomers,
   fetchAnalyticsStats,
   fetchLoyaltyAdmin,
+  fetchNotificationsAdmin,
   fetchOrders,
   fetchProducts,
+  queueNotification,
   updateCategory,
   updateCoupon,
   updateProduct,
@@ -46,6 +48,10 @@ import {
 import { detectImageColor, fileToOptimizedImage } from '@/lib/imageUpload'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
+import { useDialog } from '@/contexts/DialogContext'
+import { useToast } from '@/contexts/ToastContext'
+import { ThemeToggle } from '@/components/ThemeToggle'
+import { AdminNotifications } from '@/components/admin/AdminNotifications'
 import {
   DEFAULT_HIGHLIGHTS,
   HIGHLIGHT_ICON_OPTIONS,
@@ -79,7 +85,12 @@ import {
   X,
   RefreshCw,
   Palette,
-  Sparkles
+  Sparkles,
+  Bell,
+  Calendar,
+  Clock,
+  Pause,
+  Play
 } from 'lucide-react'
 
 type AdminView =
@@ -91,6 +102,7 @@ type AdminView =
   | 'customers'
   | 'categories'
   | 'offers'
+  | 'notifications'
   | 'analytics'
   | 'settings'
 
@@ -102,6 +114,7 @@ const NAV_ITEMS: { k: AdminView; l: string; Icon: React.ComponentType<{ classNam
   { k: 'customers', l: 'Customers', Icon: Users },
   { k: 'categories', l: 'Categories', Icon: Layers },
   { k: 'offers', l: 'Offers', Icon: Gift },
+  { k: 'notifications', l: 'Notifications', Icon: Bell },
   { k: 'analytics', l: 'Analytics', Icon: BarChart3 },
   { k: 'settings', l: 'Settings', Icon: Settings }
 ]
@@ -136,10 +149,26 @@ export default function Admin() {
   const brandLogo = useBrandLogo()
   const [adminView, setAdminView] = useState<AdminView>('overview')
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
+  const [pendingNotifCount, setPendingNotifCount] = useState(0)
+
+  useEffect(() => {
+    if (!user || user.role !== 'admin') return
+    let active = true
+    fetchNotificationsAdmin()
+      .then((res) => {
+        if (active) setPendingNotifCount(res.counts.pending)
+      })
+      .catch(() => {
+        /* ignore badge fetch failure */
+      })
+    return () => {
+      active = false
+    }
+  }, [user, adminView])
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#080808] text-white flex items-center justify-center text-sm text-[#A1A1A1]">
+      <div className="admin-theme min-h-screen bg-[#F4F5F7] dark:bg-[#0b0e14] text-slate-900 flex items-center justify-center text-sm">
         Checking admin session…
       </div>
     )
@@ -160,23 +189,23 @@ export default function Admin() {
   }
 
   return (
-    <div className="min-h-screen bg-[#080808] text-white md:flex">
+    <div className="admin-theme min-h-screen bg-[#F4F5F7] dark:bg-[#0b0e14] text-slate-900 md:flex transition-colors">
       {/* Sidebar (desktop) */}
-      <aside className="w-[240px] bg-[#0A0A0A] border-r border-white/[0.06] hidden md:flex flex-col sticky top-0 h-screen shrink-0">
-        <div className="p-6 border-b border-white/[0.06]">
+      <aside className="w-[248px] bg-white border-r border-slate-200 hidden md:flex flex-col sticky top-0 h-screen shrink-0 shadow-[1px_0_16px_rgba(15,23,42,0.03)]">
+        <div className="px-5 py-5 border-b border-slate-200/80">
           <div className="flex items-center gap-3">
             {brandLogo ? (
-              <img src={brandLogo} alt="First Look Menswear logo" className="w-8 h-8 object-contain" />
+              <img src={brandLogo} alt="First Look Menswear logo" className="w-9 h-9 rounded-xl object-contain" />
             ) : (
-              <div className="w-8 h-8 bg-white text-black flex items-center justify-center font-bold text-[11px] tracking-[0.12em]">FL</div>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-600 to-fuchsia-600 text-white flex items-center justify-center font-extrabold text-[12px] tracking-[0.08em] shadow-sm shadow-rose-600/25">FL</div>
             )}
             <div className="leading-none">
-              <div className="bebas text-[16px] tracking-[0.14em] leading-none">FIRST LOOK</div>
-              <div className="text-[9px] tracking-[0.16em] text-white/40">ADMIN CONSOLE</div>
+              <div className="font-extrabold text-[15px] tracking-tight text-slate-900">FIRST LOOK</div>
+              <div className="text-[9.5px] tracking-[0.18em] text-rose-600 font-semibold mt-0.5">ADMIN CONSOLE</div>
             </div>
           </div>
         </div>
-        <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Admin navigation">
           {NAV_ITEMS.map((it) => {
             const Icon = it.Icon
             const active =
@@ -186,25 +215,40 @@ export default function Admin() {
                 key={it.k}
                 type="button"
                 onClick={() => goTo(it.k)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-[13px] transition-colors ${active ? 'bg-white text-black font-medium' : 'text-white/50 hover:text-white hover:bg-white/[0.04]'}`}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] transition-all ${
+                  active
+                    ? 'bg-rose-600 text-white font-semibold shadow-sm shadow-rose-600/25'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
               >
-                <Icon className="w-4 h-4" /> {it.l}
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4" /> {it.l}
+                </span>
+                {it.k === 'notifications' && pendingNotifCount > 0 && (
+                  <span
+                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                      active ? 'bg-white text-rose-600' : 'bg-amber-500 text-white'
+                    }`}
+                  >
+                    {pendingNotifCount}
+                  </span>
+                )}
               </button>
             )
           })}
         </nav>
-        <div className="p-3 border-t border-white/[0.06] space-y-1">
+        <div className="p-3 border-t border-slate-200/80 space-y-1">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="w-full flex items-center gap-2 text-[12px] text-white/40 hover:text-white px-3 py-2 transition-colors"
+            className="w-full flex items-center gap-2 rounded-xl text-[12.5px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-3 py-2 transition-colors"
           >
             <Eye className="w-4 h-4" /> View Store
           </button>
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full flex items-center gap-2 text-[12px] text-white/40 hover:text-white px-3 py-2 transition-colors"
+            className="w-full flex items-center gap-2 rounded-xl text-[12.5px] font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 px-3 py-2 transition-colors"
           >
             <LogOut className="w-4 h-4" /> Sign Out
           </button>
@@ -213,47 +257,74 @@ export default function Admin() {
 
       <div className="flex-1 min-w-0">
         {/* Mobile nav */}
-        <div className="md:hidden bg-[#0F0F0F] border-b border-[#1C1C1C] p-3 flex gap-2 overflow-x-auto">
-          {NAV_ITEMS.map((it) => (
-            <button
-              key={it.k}
-              type="button"
-              onClick={() => goTo(it.k)}
-              className={`whitespace-nowrap px-3 py-2 text-xs border ${adminView === it.k || (adminView === 'addProduct' && it.k === 'products') ? 'bg-[#C6A66B] text-black border-[#C6A66B]' : 'bg-[#1C1C1C] border-[#292929] text-[#A1A1A1]'}`}
-            >
-              {it.l}
-            </button>
-          ))}
+        <div className="md:hidden bg-white border-b border-slate-200 p-2.5 flex gap-1.5 overflow-x-auto">
+          {NAV_ITEMS.map((it) => {
+            const active = adminView === it.k || (adminView === 'addProduct' && it.k === 'products')
+            return (
+              <button
+                key={it.k}
+                type="button"
+                onClick={() => goTo(it.k)}
+                className={`whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {it.l}
+                {it.k === 'notifications' && pendingNotifCount > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] flex items-center justify-center">
+                    {pendingNotifCount}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </div>
 
         {/* Header */}
-        <div className="h-[56px] bg-[#0A0A0A] border-b border-white/[0.06] flex items-center justify-between px-4 md:px-8 sticky top-0 z-20">
-          <div className="flex items-center gap-3">
-            <span className="text-[13px] tracking-[0.06em] font-medium">
+        <div className="h-[64px] bg-white/95 backdrop-blur-xl border-b border-slate-200 flex items-center justify-between px-4 md:px-8 sticky top-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-[14px] font-bold capitalize text-slate-900 truncate">
               {adminView === 'addProduct' ? (editingProduct ? 'Edit Product' : 'Add Product') : adminView}
             </span>
-            <span className="hidden md:inline text-[11px] tracking-[0.08em] text-white/30 border-l border-white/10 pl-3 ml-2">
+            <span className="hidden md:inline text-[11px] tracking-[0.08em] text-slate-400 border-l border-slate-200 pl-3 ml-1 font-medium">
               FIRST LOOK — SENDURAI
             </span>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <ThemeToggle />
+            <button
+              type="button"
+              onClick={() => goTo('notifications')}
+              aria-label={`Notifications (${pendingNotifCount} pending approval)`}
+              title="Notifications & Approvals"
+              className="relative w-9 h-9 rounded-full border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center transition-colors"
+            >
+              <Bell className="w-4 h-4" />
+              {pendingNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[9.5px] font-bold flex items-center justify-center shadow-sm">
+                  {pendingNotifCount}
+                </span>
+              )}
+            </button>
             <Link
               to="/"
-              className="hidden md:flex items-center gap-2 bg-white/[0.06] border border-white/10 px-3.5 py-2 text-[11px] tracking-[0.06em] hover:bg-white hover:text-black transition-colors"
+              className="hidden lg:flex items-center gap-1.5 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 px-3.5 py-2 text-[11.5px] font-semibold text-slate-700 transition-colors"
             >
-              <Eye className="w-3.5 h-3.5" /> LIVE STORE
+              <Eye className="w-3.5 h-3.5" /> Live Store
             </Link>
             <button
               type="button"
               onClick={() => goTo('addProduct')}
-              className="bg-white text-black px-4 py-2 text-[11px] tracking-[0.06em] font-medium hover:bg-[#E4C284] transition-colors flex items-center gap-1"
+              className="rounded-full bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-[11.5px] font-semibold shadow-sm shadow-rose-600/25 transition-colors flex items-center gap-1"
             >
-              <Plus className="w-3.5 h-3.5" /> ADD PRODUCT
+              <Plus className="w-3.5 h-3.5" /> Add Product
             </button>
           </div>
         </div>
 
-        <div className="p-4 md:p-6">
+        <div className="p-4 md:p-6 lg:p-8 max-w-[1360px] mx-auto">
           {adminView === 'overview' && <AdminOverview />}
           {adminView === 'products' && (
             <AdminProducts
@@ -275,10 +346,15 @@ export default function Admin() {
             />
           )}
           {adminView === 'inventory' && <AdminInventory />}
-          {adminView === 'orders' && <AdminOrders />}
+          {adminView === 'orders' && (
+            <AdminOrders onQueueChanged={() => setPendingNotifCount((c) => c + 1)} />
+          )}
           {adminView === 'customers' && <AdminCustomers />}
           {adminView === 'categories' && <AdminCategories />}
-          {adminView === 'offers' && <AdminOffers />}
+          {adminView === 'offers' && <AdminOffers onQueueChanged={() => setPendingNotifCount((c) => c + 1)} />}
+          {adminView === 'notifications' && (
+            <AdminNotifications onPendingCountChange={setPendingNotifCount} />
+          )}
           {adminView === 'analytics' && <AdminAnalytics />}
           {adminView === 'settings' && <AdminSettings />}
         </div>
@@ -379,6 +455,8 @@ function AdminOverview() {
 /* ---------------------------------------------------------------- Products */
 
 function AdminProducts({ onAdd, onEdit }: { onAdd: () => void; onEdit: (p: Product) => void }) {
+  const dialog = useDialog()
+  const toast = useToast()
   const [q, setQ] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('All')
   const [products, setProducts] = useState<Product[]>([])
@@ -417,14 +495,24 @@ function AdminProducts({ onAdd, onEdit }: { onAdd: () => void; onEdit: (p: Produ
   }, [products])
 
   const handleDelete = async (product: Product) => {
-    if (!window.confirm(`Remove "${product.name}" (${product.sku}) from the storefront?`)) return
+    const ok = await dialog.confirm({
+      title: 'Remove product?',
+      message: `Remove "${product.name}" (${product.sku}) from the storefront? Order history will remain intact.`,
+      confirmLabel: 'Remove Product',
+      cancelLabel: 'Keep Product',
+      variant: 'danger'
+    })
+    if (!ok) return
     setError(null)
     setDeletingId(product.id)
     try {
       await deleteProduct(product.id)
       setProducts((prev) => prev.filter((p) => p.id !== product.id))
+      toast.success('Product removed', `${product.name} (${product.sku})`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete product')
+      const msg = err instanceof Error ? err.message : 'Failed to delete product'
+      setError(msg)
+      toast.error('Delete failed', msg)
     } finally {
       setDeletingId(null)
     }
@@ -1304,7 +1392,7 @@ function AdminInventory() {
 
 /* ---------------------------------------------------------------- Orders */
 
-function AdminOrders() {
+function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
   const [orders, setOrders] = useState<OrderRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -1329,7 +1417,13 @@ function AdminOrders() {
   }, [])
 
   if (selectedOrder) {
-    return <AdminOrderDetail order={selectedOrder} onBack={() => setSelectedOrder(null)} />
+    return (
+      <AdminOrderDetail
+        order={selectedOrder}
+        onBack={() => setSelectedOrder(null)}
+        onQueueChanged={onQueueChanged}
+      />
+    )
   }
 
   const statuses = ['confirmed', 'processing', 'shipped', 'delivered', 'cancelled']
@@ -1430,8 +1524,54 @@ function AdminOrders() {
   )
 }
 
-function AdminOrderDetail({ order, onBack }: { order: OrderRecord; onBack: () => void }) {
+function AdminOrderDetail({
+  order,
+  onBack,
+  onQueueChanged
+}: {
+  order: OrderRecord
+  onBack: () => void
+  onQueueChanged?: () => void
+}) {
+  const dialog = useDialog()
+  const toast = useToast()
+  const [queuing, setQueuing] = useState(false)
   const items = order.items ?? []
+
+  const handleQueueOrderUpdate = async () => {
+    if (!order.email && !order.phone) {
+      toast.warning('No contact info', 'This order has no email or phone number to notify.')
+      return
+    }
+    const ok = await dialog.confirm({
+      title: 'Queue customer order update?',
+      message: `Draft a status update notification for order ${order.orderCode || order.id} (${order.status})? It will wait in the Notifications panel for your approval before sending.`,
+      confirmLabel: 'Queue for Approval',
+      cancelLabel: 'Cancel',
+      variant: 'primary'
+    })
+    if (!ok) return
+    setQueuing(true)
+    try {
+      await queueNotification({
+        type: 'order_update',
+        audience: 'customer',
+        recipientEmail: order.email || null,
+        recipientPhone: order.phone || null,
+        recipientName: order.customerName || null,
+        title: `Order ${order.orderCode || order.id} — ${order.status.toUpperCase()}`,
+        message: `Hi ${order.customerName || 'Customer'}, your order ${order.orderCode || order.id} is currently marked as "${order.status}". Total: ${formatINR(order.total)}.`,
+        metadata: { orderId: order.id, status: order.status }
+      })
+      onQueueChanged?.()
+      toast.success('Queued for approval', 'Open Notifications to review and confirm sending.')
+    } catch (err) {
+      toast.error('Could not queue update', err instanceof Error ? err.message : undefined)
+    } finally {
+      setQueuing(false)
+    }
+  }
+
   return (
     <div>
       <button
@@ -1443,9 +1583,20 @@ function AdminOrderDetail({ order, onBack }: { order: OrderRecord; onBack: () =>
       </button>
       <div className="flex flex-wrap gap-3 justify-between items-center">
         <h1 className="bebas text-[24px]">ORDER {order.id}</h1>
-        <span className={`px-3 py-1 text-xs capitalize rounded ${statusClass(order.status)}`}>
-          {order.status}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={queuing}
+            onClick={() => void handleQueueOrderUpdate()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#292929] bg-[#141414] text-xs font-medium text-[#E4C284] hover:border-[#C6A66B] disabled:opacity-50"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {queuing ? 'Queuing…' : 'Notify Customer (Approval)'}
+          </button>
+          <span className={`px-3 py-1 text-xs capitalize rounded ${statusClass(order.status)}`}>
+            {order.status}
+          </span>
+        </div>
       </div>
       <div className="grid lg:grid-cols-3 gap-4 mt-4">
         <div className="lg:col-span-2 bg-[#0F0F0F] border border-[#1C1C1C] p-5">
@@ -1715,6 +1866,8 @@ function AdminCustomers() {
 /* ---------------------------------------------------------------- Categories */
 
 function AdminCategories() {
+  const dialog = useDialog()
+  const toast = useToast()
   const [categories, setCategories] = useState<CategoryRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -1843,13 +1996,23 @@ function AdminCategories() {
   }
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this category? Products assigned to it will keep their category reference.')) return
+    const ok = await dialog.confirm({
+      title: 'Delete category?',
+      message: 'Products assigned to this category will keep their existing category reference.',
+      confirmLabel: 'Delete Category',
+      cancelLabel: 'Cancel',
+      variant: 'danger'
+    })
+    if (!ok) return
     try {
       await deleteCategory(id)
       await loadCategories()
       setSaved('Category deleted.')
+      toast.success('Category deleted')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete category')
+      const msg = err instanceof Error ? err.message : 'Failed to delete category'
+      setError(msg)
+      toast.error('Delete failed', msg)
     }
   }
 
@@ -2091,6 +2254,9 @@ function AdminCategories() {
 
 /* ---------------------------------------------------------------- Offers / Coupons */
 
+type ExpiryMode = 'none' | 'date' | 'duration'
+type DurationUnit = 'days' | 'months'
+
 type CouponFormState = {
   name: string
   code: string
@@ -2098,19 +2264,73 @@ type CouponFormState = {
   value: string
   minOrder: string
   maxDiscount: string
+  maxUses: string
+  expiryMode: ExpiryMode
+  expiryDate: string
+  durationCount: string
+  durationUnit: DurationUnit
   isActive: boolean
 }
 
 function newCouponForm(code = ''): CouponFormState {
-  return { name: '', code, type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }
+  return {
+    name: '',
+    code,
+    type: 'percentage',
+    value: '',
+    minOrder: '',
+    maxDiscount: '',
+    maxUses: '',
+    expiryMode: 'none',
+    expiryDate: '',
+    durationCount: '30',
+    durationUnit: 'days',
+    isActive: true
+  }
 }
 
-function AdminLoyaltyZone() {
+function computeExpiryIso(form: CouponFormState): string | null {
+  if (form.expiryMode === 'none') return null
+  if (form.expiryMode === 'date') {
+    const d = form.expiryDate.trim()
+    if (!d) return null
+    const parsed = new Date(`${d}T23:59:59.999Z`)
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
+  }
+  const count = Math.trunc(Number(form.durationCount))
+  if (!Number.isFinite(count) || count <= 0) return null
+  const target = new Date()
+  if (form.durationUnit === 'months') {
+    target.setMonth(target.getMonth() + count)
+  } else {
+    target.setDate(target.getDate() + count)
+  }
+  target.setHours(23, 59, 59, 999)
+  return target.toISOString()
+}
+
+function formatCouponExpiry(value?: string | null): string {
+  if (!value) return 'No expiry'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return 'No expiry'
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+function isCouponExpired(value?: string | null): boolean {
+  if (!value) return false
+  const d = new Date(value)
+  return !Number.isNaN(d.getTime()) && d.getTime() < Date.now()
+}
+
+function AdminLoyaltyZone({ onQueueChanged }: { onQueueChanged?: () => void }) {
+  const dialog = useDialog()
+  const toast = useToast()
   const [period, setPeriod] = useState<LoyaltyPeriod>('weekly')
   const [limit, setLimit] = useState<LoyaltyLimit>(10)
   const [data, setData] = useState<LoyaltyAdminResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [queuingKey, setQueuingKey] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
@@ -2141,13 +2361,47 @@ function AdminLoyaltyZone() {
   const busy = loading || (Boolean(data) && !fresh)
   const formatINR = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`
 
+  const handleQueueReward = async (c: LoyaltyAdminResponse['topCustomers'][number]) => {
+    const reward = c.suggestedReward
+    if (!reward) return
+    const ok = await dialog.confirm({
+      title: 'Queue reward for approval?',
+      message: `Queue ${reward.value}% OFF coupon (${reward.code}) for ${c.name || c.email || 'this buyer'}? It will NOT be issued or sent until you approve it in the Notifications panel.`,
+      confirmLabel: 'Queue for Approval',
+      cancelLabel: 'Cancel',
+      variant: 'primary'
+    })
+    if (!ok) return
+    const key = `${c.rank}-${c.email || c.phone}`
+    setQueuingKey(key)
+    try {
+      await queueNotification({
+        type: 'reward',
+        audience: 'customer',
+        recipientEmail: c.email || null,
+        recipientPhone: c.phone || null,
+        recipientName: c.name || null,
+        title: `You unlocked a ${reward.value}% OFF reward!`,
+        message: `Thank you for being a Top ${c.rank <= 5 ? 5 : 10} ${period === 'weekly' ? 'weekly' : 'monthly'} buyer! Use personal code ${reward.code} for ${reward.value}% OFF (up to ₹${reward.maxDiscount}, min order ₹${reward.minOrder}).`,
+        metadata: { reward, period, rank: c.rank }
+      })
+      onQueueChanged?.()
+      toast.success('Reward queued for approval', `Approve ${reward.code} in Notifications to issue & send.`)
+      setTick((t) => t + 1)
+    } catch (err) {
+      toast.error('Could not queue reward', err instanceof Error ? err.message : undefined)
+    } finally {
+      setQueuingKey(null)
+    }
+  }
+
   return (
-    <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px] mt-4">
+    <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[680px] mt-4">
       <div className="flex items-start justify-between gap-3 mb-1">
         <div>
           <h2 className="text-sm font-semibold">Top Buyers — Discount Zone</h2>
           <p className="text-[11px] text-[#A1A1A1] mt-0.5">
-            Customers ranked by confirmed purchases. Reward coupons are issued automatically.
+            Ranked by confirmed purchases. Rewards are NOT sent automatically — queue them for admin approval first.
           </p>
         </div>
         <button
@@ -2246,18 +2500,48 @@ function AdminLoyaltyZone() {
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <span
                           className={`font-mono text-[10px] tracking-wide ${
-                            c.reward.used ? 'text-[#A1A1A1] line-through' : 'text-[#C6A66B]'
+                            c.reward.used ? 'text-[#A1A1A1] line-through' : 'text-emerald-600 font-semibold'
                           }`}
                         >
                           {c.reward.code}
                         </span>
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {c.reward.used ? 'Used' : 'Approved & Issued'}
+                        </span>
                         <span className="text-[9.5px] text-[#A1A1A1]">
                           {c.reward.value}% up to {formatINR(c.reward.maxDiscount)} · min{' '}
-                          {formatINR(c.reward.minOrder)} · {c.reward.used ? 'Used' : 'Unused'}
+                          {formatINR(c.reward.minOrder)}
                         </span>
                       </div>
+                    ) : c.notificationStatus === 'pending' ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[9.5px] px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-semibold">
+                          Pending Admin Approval
+                        </span>
+                        {c.suggestedReward && (
+                          <span className="font-mono text-[10px] text-[#A1A1A1]">{c.suggestedReward.code}</span>
+                        )}
+                      </div>
+                    ) : c.suggestedReward ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <span className="text-[9.5px] text-[#A1A1A1]">
+                          Eligible: {c.suggestedReward.value}% OFF ({c.suggestedReward.code})
+                          {c.notificationStatus === 'rejected' ? ' · Previously rejected' : ''}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={queuingKey === `${c.rank}-${c.email || c.phone}`}
+                          onClick={() => void handleQueueReward(c)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+                        >
+                          <Bell className="w-3 h-3" />
+                          {queuingKey === `${c.rank}-${c.email || c.phone}`
+                            ? 'Queuing…'
+                            : 'Queue for Approval'}
+                        </button>
+                      </div>
                     ) : (
-                      <div className="mt-1 text-[10px] text-[#A1A1A1]">No reward code</div>
+                      <div className="mt-1 text-[10px] text-[#A1A1A1]">No contact email/phone for reward</div>
                     )}
                   </div>
                 </div>
@@ -2274,15 +2558,17 @@ function AdminLoyaltyZone() {
       )}
 
       <p className="mt-3 text-[10px] leading-relaxed text-[#A1A1A1]/80">
-        Top 5 buyers receive a personal 15% OFF coupon (max ₹750, min order ₹999); ranks 6–10
-        receive 10% OFF (max ₹500, min order ₹799). Codes are single-use, expire after 10 days
-        (weekly) or 40 days (monthly), and only work for the linked customer account.
+        Top 5 buyers qualify for a 15% OFF coupon (max ₹750, min order ₹999); ranks 6–10 qualify
+        for 10% OFF (max ₹500, min order ₹799). Coupons are only created and sent after you confirm
+        them in the Notifications panel.
       </p>
     </div>
   )
 }
 
-function AdminOffers() {
+function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
+  const dialog = useDialog()
+  const toast = useToast()
   const [coupons, setCoupons] = useState<CouponRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -2365,7 +2651,33 @@ function AdminOffers() {
       return
     }
     if (form.type === 'percentage' && value > 100) {
-      setError('Percentage discount cannot be more than 100')
+      const msg = 'Percentage discount cannot be more than 100'
+      setError(msg)
+      toast.warning('Invalid discount', msg)
+      return
+    }
+    if (form.expiryMode === 'date' && !form.expiryDate.trim()) {
+      const msg = 'Choose an expiry date or switch expiry mode'
+      setError(msg)
+      toast.warning('Missing expiry date', msg)
+      return
+    }
+    if (form.expiryMode === 'duration') {
+      const count = Math.trunc(Number(form.durationCount))
+      if (!Number.isFinite(count) || count <= 0) {
+        const msg = 'Enter a valid number of days or months greater than 0'
+        setError(msg)
+        toast.warning('Invalid duration', msg)
+        return
+      }
+    }
+    const expiresAt = computeExpiryIso(form)
+    const maxUsesRaw = form.maxUses.trim()
+    const maxUses = maxUsesRaw ? Math.trunc(Number(maxUsesRaw)) : null
+    if (maxUses !== null && (!Number.isFinite(maxUses) || maxUses <= 0)) {
+      const msg = 'Max uses must be a positive whole number'
+      setError(msg)
+      toast.warning('Invalid usage limit', msg)
       return
     }
     setSaving(true)
@@ -2376,21 +2688,27 @@ function AdminOffers() {
         value,
         minOrder: form.minOrder.trim() ? Number(form.minOrder) : 0,
         maxDiscount: form.maxDiscount.trim() ? Number(form.maxDiscount) : null,
+        maxUses,
+        expiresAt,
         isActive: form.isActive
       }
       if (editingId) {
         await updateCoupon(editingId, payload)
         setSaved(`Coupon ${payload.code} updated successfully.`)
+        toast.success('Coupon updated', `${payload.code}${expiresAt ? ` · expires ${formatCouponExpiry(expiresAt)}` : ''}`)
       } else {
         await createCoupon(payload)
         setSaved(`Coupon ${payload.code} created successfully.`)
+        toast.success('Coupon created', `${payload.code}${expiresAt ? ` · expires ${formatCouponExpiry(expiresAt)}` : ''}`)
       }
       setEditingId(null)
       setShowForm(false)
       setForm(newCouponForm())
       await loadCoupons()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save coupon')
+      const msg = err instanceof Error ? err.message : 'Failed to save coupon'
+      setError(msg)
+      toast.error('Could not save coupon', msg)
     } finally {
       setSaving(false)
     }
@@ -2402,6 +2720,7 @@ function AdminOffers() {
     setCodeAuto(false)
     setError(null)
     setSaved(null)
+    const dateVal = c.expiresAt ? new Date(c.expiresAt).toISOString().slice(0, 10) : ''
     setForm({
       name: '',
       code: c.code,
@@ -2409,6 +2728,11 @@ function AdminOffers() {
       value: String(c.value),
       minOrder: c.minOrder ? String(c.minOrder) : '',
       maxDiscount: c.maxDiscount != null ? String(c.maxDiscount) : '',
+      maxUses: c.maxUses != null ? String(c.maxUses) : '',
+      expiryMode: dateVal ? 'date' : 'none',
+      expiryDate: dateVal,
+      durationCount: '30',
+      durationUnit: 'days',
       isActive: c.isActive
     })
   }
@@ -2422,20 +2746,35 @@ function AdminOffers() {
     try {
       await updateCoupon(c.id, { isActive: !c.isActive })
       await loadCoupons()
-      setSaved(`Coupon ${c.code} ${c.isActive ? 'paused' : 'activated'}.`)
+      const msg = `Coupon ${c.code} ${c.isActive ? 'paused' : 'activated'}.`
+      setSaved(msg)
+      toast.success(c.isActive ? 'Coupon paused' : 'Coupon activated', c.code)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to toggle coupon')
+      const msg = err instanceof Error ? err.message : 'Failed to toggle coupon'
+      setError(msg)
+      toast.error('Update failed', msg)
     }
   }
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this coupon?')) return
+    const target = coupons.find((c) => c.id === id)
+    const ok = await dialog.confirm({
+      title: 'Delete coupon?',
+      message: `Permanently delete coupon${target ? ` "${target.code}"` : ''}? Customers will no longer be able to apply it at checkout.`,
+      confirmLabel: 'Delete Coupon',
+      cancelLabel: 'Cancel',
+      variant: 'danger'
+    })
+    if (!ok) return
     try {
       await deleteCoupon(id)
       await loadCoupons()
       setSaved('Coupon deleted.')
+      toast.success('Coupon deleted', target?.code)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete coupon')
+      const msg = err instanceof Error ? err.message : 'Failed to delete coupon'
+      setError(msg)
+      toast.error('Delete failed', msg)
     }
   }
 
@@ -2595,6 +2934,93 @@ function AdminOffers() {
                   className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
                 />
               </div>
+              <div>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Max Uses (optional)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={form.maxUses}
+                  onChange={(e) => setForm({ ...form, maxUses: e.target.value })}
+                  placeholder="Unlimited"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+              </div>
+              <div className="md:col-span-2 border border-[#292929] rounded-lg p-3 bg-[#141414]/60 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-[#A1A1A1] uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-rose-500" /> Coupon Expiry
+                  </span>
+                  <div className="flex gap-1">
+                    {([
+                      { k: 'none', l: 'No Expiry' },
+                      { k: 'date', l: 'Pick Date' },
+                      { k: 'duration', l: 'Days / Months' }
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.k}
+                        type="button"
+                        onClick={() => setForm({ ...form, expiryMode: opt.k })}
+                        className={`px-2.5 py-1 rounded text-[10px] font-semibold border transition-colors ${
+                          form.expiryMode === opt.k
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:text-white'
+                        }`}
+                      >
+                        {opt.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {form.expiryMode === 'date' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      value={form.expiryDate}
+                      min={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+                      className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs rounded outline-none focus:border-rose-400"
+                    />
+                    {form.expiryDate && (
+                      <span className="text-[10.5px] text-[#A1A1A1]">
+                        Expires end of day on {formatCouponExpiry(computeExpiryIso(form))}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {form.expiryMode === 'duration' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={form.durationCount}
+                      onChange={(e) => setForm({ ...form, durationCount: e.target.value })}
+                      className="w-24 bg-[#141414] border border-[#292929] px-3 py-2 text-xs rounded outline-none focus:border-rose-400"
+                      aria-label="Duration count"
+                    />
+                    <select
+                      value={form.durationUnit}
+                      onChange={(e) =>
+                        setForm({ ...form, durationUnit: e.target.value as DurationUnit })
+                      }
+                      className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs rounded outline-none focus:border-rose-400"
+                      aria-label="Duration unit"
+                    >
+                      <option value="days">Days</option>
+                      <option value="months">Months</option>
+                    </select>
+                    <span className="text-[10.5px] text-[#A1A1A1] inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> Expires on{' '}
+                      {formatCouponExpiry(computeExpiryIso(form))}
+                    </span>
+                  </div>
+                )}
+                {form.expiryMode === 'none' && (
+                  <p className="text-[10.5px] text-[#A1A1A1]">
+                    This coupon stays active until you pause or delete it manually.
+                  </p>
+                )}
+              </div>
               <div className="md:col-span-2 flex items-center gap-2">
                 <label className="text-[10px] text-[#A1A1A1] cursor-pointer">
                   <input
@@ -2640,67 +3066,84 @@ function AdminOffers() {
           </div>
         ) : (
           <div className="space-y-2">
-            {regularCoupons.map((c) => (
+            {regularCoupons.map((c) => {
+              const expired = isCouponExpired(c.expiresAt)
+              const limitReached = c.maxUses != null && (c.usedCount ?? 0) >= c.maxUses
+              return (
               <div
                 key={c.id}
-                className={`p-3 border rounded bg-[#141414] flex items-center justify-between gap-3 ${
-                  c.isActive ? 'border-[#292929]' : 'border-red-500/20'
+                className={`p-3 border rounded-lg bg-[#141414] flex items-center justify-between gap-3 ${
+                  c.isActive && !expired && !limitReached ? 'border-[#292929]' : 'border-red-500/30'
                 }`}
               >
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-xs font-bold text-white">{c.code}</span>
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
+                    <span className="text-xs font-bold font-mono text-white">{c.code}</span>
                     <span className={`text-[10px] px-1.5 py-0.5 rounded ${c.type === 'percentage' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'}`}>
                       {c.type === 'percentage' ? c.value + '%' : '₹' + c.value}
                     </span>
-                    {c.isActive ? (
-                      <span className="text-[10px] text-emerald-400">● Active</span>
+                    {expired ? (
+                      <span className="text-[10px] text-red-400 font-semibold">● Expired</span>
+                    ) : limitReached ? (
+                      <span className="text-[10px] text-amber-400 font-semibold">● Limit Reached</span>
+                    ) : c.isActive ? (
+                      <span className="text-[10px] text-emerald-400 font-semibold">● Active</span>
                     ) : (
-                      <span className="text-[10px] text-red-400">● Paused</span>
+                      <span className="text-[10px] text-red-400 font-semibold">● Paused</span>
                     )}
                   </div>
-                  <div className="text-xs text-[#A1A1A1]">
-                    Min order ₹{c.minOrder}{c.maxDiscount != null ? ` · Max discount ₹${c.maxDiscount}` : ''}
+                  <div className="text-[11px] text-[#A1A1A1] flex flex-wrap gap-x-2 gap-y-0.5">
+                    <span>Min order ₹{c.minOrder}</span>
+                    {c.maxDiscount != null && <span>· Max ₹{c.maxDiscount}</span>}
+                    <span>· {c.expiresAt ? `Expires ${formatCouponExpiry(c.expiresAt)}` : 'No expiry'}</span>
+                    <span>
+                      · Uses: {c.usedCount ?? 0}
+                      {c.maxUses != null ? ` / ${c.maxUses}` : ''}
+                    </span>
                   </div>
                 </div>
-                <div className="flex gap-1">
+                <div className="flex gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleEdit(c)}
-                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
-                    title="Edit"
+                    className="p-1.5 rounded text-[#A1A1A1] hover:text-white hover:bg-white/10 transition-colors"
+                    title="Edit coupon"
+                    aria-label={`Edit ${c.code}`}
                   >
-                    <ChevronRight className="w-3 h-3" />
+                    <Edit className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleToggle(c)}
-                    className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
-                    title={c.isActive ? 'Pause' : 'Activate'}
+                    className="p-1.5 rounded text-[#A1A1A1] hover:text-white hover:bg-white/10 transition-colors"
+                    title={c.isActive ? 'Pause coupon' : 'Activate coupon'}
+                    aria-label={c.isActive ? `Pause ${c.code}` : `Activate ${c.code}`}
                   >
                     {c.isActive ? (
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 8.25c0-2.365-3-4.28-6-4.283-2.953 0-5.482 1.581-5.957 4.279M21 8.25v11.25c0 2.365-3 4.28-6 4.283-2.953 0-5.482-1.581-5.957-4.279M3.75 4.25v11.25c0 2.365 3 4.28 6 4.283 2.953 0 5.482-1.581 5.957-4.279M3.75 4.25V4c0-2.365 3-4.28 6-4.283 2.953 0 5.482 1.581 5.957 4.279" /></svg>
+                      <Pause className="w-3.5 h-3.5" />
                     ) : (
-                      <Check className="w-3 h-3" />
+                      <Play className="w-3.5 h-3.5" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDelete(c.id)}
-                    className="p-1.5 text-[#A1A1A1] hover:text-red-400 transition-colors"
-                    title="Delete"
+                    className="p-1.5 rounded text-[#A1A1A1] hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                    title="Delete coupon"
+                    aria-label={`Delete ${c.code}`}
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
         {saved && <div className="mt-3 text-xs text-emerald-400">{saved}</div>}
       </div>
 
-      <AdminLoyaltyZone />
+      <AdminLoyaltyZone onQueueChanged={onQueueChanged} />
     </div>
   )
 }
@@ -2951,6 +3394,8 @@ function makeHighlightId(title: string): string {
 }
 
 function AdminHighlightsManager() {
+  const dialog = useDialog()
+  const toast = useToast()
   const [items, setItems] = useState<StoreHighlight[]>(() => getCachedHighlights())
   const [loadingList, setLoadingList] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -2988,8 +3433,11 @@ function AdminHighlightsManager() {
             ? 'saved in server memory (Neon not configured).'
             : 'saved in this browser (localStorage fallback).'
       setStatusMsg(`${successPrefix} — ${where}`)
+      toast.success(successPrefix, where)
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save highlight cards')
+      const msg = err instanceof Error ? err.message : 'Could not save highlight cards'
+      setErrorMsg(msg)
+      toast.error('Save failed', msg)
     } finally {
       setSaving(false)
     }
@@ -3017,11 +3465,27 @@ function AdminHighlightsManager() {
   }
 
   const handleRemove = async (target: StoreHighlight) => {
+    const ok = await dialog.confirm({
+      title: 'Remove highlight card?',
+      message: `Remove "${target.title}" from the homepage trust strip?`,
+      confirmLabel: 'Remove',
+      cancelLabel: 'Keep',
+      variant: 'danger'
+    })
+    if (!ok) return
     const next = items.filter((item) => item.id !== target.id)
     await persist(next, `Removed "${target.title}"`)
   }
 
   const handleReset = async () => {
+    const ok = await dialog.confirm({
+      title: 'Reset highlight cards?',
+      message: 'Replace your current highlight cards with the 4 default store badges?',
+      confirmLabel: 'Reset Defaults',
+      cancelLabel: 'Cancel',
+      variant: 'warning'
+    })
+    if (!ok) return
     await persist(DEFAULT_HIGHLIGHTS, 'Reset to default highlight cards')
   }
 

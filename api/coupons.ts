@@ -35,10 +35,16 @@ const CouponSchema = z.object({
   isActive: z.boolean().default(true)
 })
 
-/** Accepts either an ISO timestamp or a plain YYYY-MM-DD date from the admin form. */
+/** Accepts either an ISO timestamp or a plain YYYY-MM-DD date (expires end-of-day UTC). */
 function toTimestamp(value: string | null | undefined): string | null {
   if (!value) return null
-  const d = new Date(value)
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const endOfDay = new Date(`${trimmed}T23:59:59.999Z`)
+    return Number.isNaN(endOfDay.getTime()) ? null : endOfDay.toISOString()
+  }
+  const d = new Date(trimmed)
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
@@ -50,6 +56,7 @@ type Coupon = {
   minOrder: number
   maxDiscount?: number | null
   maxUses?: number | null
+  usedCount?: number
   startsAt?: string | null
   expiresAt?: string | null
   isActive: boolean
@@ -104,6 +111,7 @@ export default async function handler(
       minOrder: Number(body.minOrder ?? 0),
       maxDiscount: body.maxDiscount != null ? Number(body.maxDiscount) : null,
       maxUses: body.maxUses ?? null,
+      usedCount: 0,
       startsAt: body.startsAt ?? null,
       expiresAt: toTimestamp(body.expiresAt),
       isActive: Boolean(body.isActive ?? true),
@@ -183,7 +191,14 @@ export default async function handler(
           sendJson(res, 404, { error: 'Coupon not found' })
           return
         }
-        coupons[idx] = { ...coupons[idx], ...validation.data }
+        coupons[idx] = {
+          ...coupons[idx],
+          ...validation.data,
+          expiresAt:
+            validation.data.expiresAt !== undefined
+              ? toTimestamp(validation.data.expiresAt)
+              : coupons[idx].expiresAt
+        }
       }
       sendJson(res, 200, { ok: true, storage: neonConfigured() ? 'neon' : 'memory' })
     } catch (err) {
@@ -232,8 +247,8 @@ function toDbType(type: 'percentage' | 'fixed'): 'percent' | 'fixed' {
 async function listCouponsNeon(): Promise<Coupon[]> {
   const rows = await query(
     `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
-            max_discount AS "maxDiscount", max_uses AS "maxUses", expires_at AS "expiresAt",
-            is_active AS "isActive", created_at AS "createdAt"
+            max_discount AS "maxDiscount", max_uses AS "maxUses", used_count AS "usedCount",
+            expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"
      FROM public.coupons
      ORDER BY created_at DESC`
   )
@@ -245,6 +260,7 @@ async function listCouponsNeon(): Promise<Coupon[]> {
     minOrder: Number(r.minOrder ?? 0),
     maxDiscount: r.maxDiscount != null ? Number(r.maxDiscount) : null,
     maxUses: r.maxUses != null ? Number(r.maxUses) : null,
+    usedCount: Number(r.usedCount ?? 0),
     startsAt: null,
     expiresAt: r.expiresAt != null ? new Date(String(r.expiresAt)).toISOString() : null,
     isActive: Boolean(r.isActive),

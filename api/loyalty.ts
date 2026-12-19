@@ -19,6 +19,7 @@
  */
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
+import { z } from 'zod'
 import {
   sendJson,
   handleCorsPreflight,
@@ -27,6 +28,7 @@ import {
   getBearerToken,
   verifyToken,
   requireAdmin,
+  validateBody,
   type ApiRequest
 } from './_utils.js'
 import { pool, query } from './_db.js'
@@ -90,6 +92,372 @@ type AuthProfile = {
 
 /* Local-dev fallback when Neon is not configured. */
 const memoryRewards = new Map<string, { expiresAt: string; used: boolean }>()
+
+type NotificationType = 'reward' | 'order_update' | 'offer' | 'announcement'
+type NotificationStatus = 'pending' | 'approved' | 'rejected'
+type NotificationAudience = 'customer' | 'all'
+
+type NotificationRecord = {
+  id: string
+  type: NotificationType
+  title: string
+  message: string
+  recipientEmail: string | null
+  recipientPhone: string | null
+  recipientName: string | null
+  audience: NotificationAudience
+  status: NotificationStatus
+  metadata: Record<string, unknown>
+  createdAt: string
+  reviewedAt: string | null
+  reviewedBy: string | null
+}
+
+const memoryNotifications: NotificationRecord[] = []
+
+const CreateNotificationSchema = z.object({
+  type: z.enum(['reward', 'order_update', 'offer', 'announcement']).default('announcement'),
+  title: z.string().trim().min(1).max(120),
+  message: z.string().trim().min(1).max(800),
+  audience: z.enum(['customer', 'all']).default('customer'),
+  recipientEmail: z.string().trim().max(180).nullable().optional(),
+  recipientPhone: z.string().trim().max(30).nullable().optional(),
+  recipientName: z.string().trim().max(120).nullable().optional(),
+  metadata: z.record(z.unknown()).optional()
+})
+
+const ReviewNotificationSchema = z.object({
+  action: z.enum(['approve', 'reject'])
+})
+
+function mapNotificationRow(row: Record<string, unknown>): NotificationRecord {
+  const rawMeta = row.metadata
+  const metadata =
+    rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+      ? (rawMeta as Record<string, unknown>)
+      : {}
+  return {
+    id: String(row.id ?? ''),
+    type: (['reward', 'order_update', 'offer', 'announcement'].includes(String(row.type))
+      ? String(row.type)
+      : 'announcement') as NotificationType,
+    title: String(row.title ?? ''),
+    message: String(row.message ?? ''),
+    recipientEmail: row.recipient_email ? String(row.recipient_email) : null,
+    recipientPhone: row.recipient_phone ? String(row.recipient_phone) : null,
+    recipientName: row.recipient_name ? String(row.recipient_name) : null,
+    audience: row.audience === 'all' ? 'all' : 'customer',
+    status: (['pending', 'approved', 'rejected'].includes(String(row.status))
+      ? String(row.status)
+      : 'pending') as NotificationStatus,
+    metadata,
+    createdAt: row.created_at ? new Date(String(row.created_at)).toISOString() : new Date().toISOString(),
+    reviewedAt: row.reviewed_at ? new Date(String(row.reviewed_at)).toISOString() : null,
+    reviewedBy: row.reviewed_by ? String(row.reviewed_by) : null
+  }
+}
+
+async function ensureNotificationsTable(): Promise<void> {
+  if (!pool) return
+  await query(
+    `CREATE TABLE IF NOT EXISTS public.notifications (
+       id uuid primary key,
+       type text not null default 'announcement' check (type in ('reward','order_update','offer','announcement')),
+       title text not null,
+       message text not null,
+       recipient_email text,
+       recipient_phone text,
+       recipient_name text,
+       audience text not null default 'customer' check (audience in ('customer','all')),
+       status text not null default 'pending' check (status in ('pending','approved','rejected')),
+       metadata jsonb not null default '{}'::jsonb,
+       created_at timestamptz not null default now(),
+       reviewed_at timestamptz,
+       reviewed_by text
+     )`
+  )
+}
+
+async function loadAllNotifications(): Promise<NotificationRecord[]> {
+  if (!pool) return [...memoryNotifications]
+  try {
+    const res = await query(
+      `SELECT * FROM public.notifications
+       ORDER BY
+         CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+         created_at DESC
+       LIMIT 200`
+    )
+    return (res.rows as Array<Record<string, unknown>>).map(mapNotificationRow)
+  } catch (err) {
+    if ((err as { code?: string }).code === '42P01') return []
+    throw err
+  }
+}
+
+async function handleNotifications(req: ApiRequest, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url || '/', 'http://localhost')
+
+  if (req.method === 'GET') {
+    const scope = url.searchParams.get('scope')
+    if (scope === 'customer') {
+      const decoded = decodeTokenSafe(req)
+      const profile = decoded ? await loadProfile(decoded) : null
+      if (!profile) {
+        sendJson(res, 401, { error: 'Authentication required' })
+        return
+      }
+      const em = profile.email.trim().toLowerCase()
+      const ph = phoneKey(profile.phone)
+      if (!pool) {
+        const own = memoryNotifications.filter((n) => {
+          if (n.status !== 'approved') return false
+          if (n.audience === 'all') return true
+          if (em && n.recipientEmail?.toLowerCase() === em) return true
+          if (ph && phoneKey(n.recipientPhone) === ph) return true
+          return false
+        })
+        sendJson(res, 200, { notifications: own, storage: 'memory' })
+        return
+      }
+      try {
+        const dbRes = await query(
+          `SELECT * FROM public.notifications
+           WHERE status = 'approved'
+             AND (
+               audience = 'all'
+               OR ($1 <> '' AND lower(COALESCE(recipient_email, '')) = $1)
+               OR ($2 <> '' AND right(regexp_replace(COALESCE(recipient_phone, ''), '\\D', '', 'g'), 10) = $2)
+             )
+           ORDER BY COALESCE(reviewed_at, created_at) DESC
+           LIMIT 50`,
+          [em, ph]
+        )
+        sendJson(res, 200, {
+          notifications: (dbRes.rows as Array<Record<string, unknown>>).map(mapNotificationRow),
+          storage: 'neon'
+        })
+      } catch (err) {
+        if ((err as { code?: string }).code === '42P01') {
+          sendJson(res, 200, { notifications: [], storage: 'neon' })
+          return
+        }
+        console.error('[api/loyalty?resource=notifications] customer GET failed:', err)
+        sendJson(res, 502, { error: 'Could not load notifications' })
+      }
+      return
+    }
+
+    const auth = requireAdmin(req)
+    if (!auth.ok) {
+      const err = auth as { ok: false; status: number; error: string }
+      sendJson(res, err.status, { error: err.error })
+      return
+    }
+    const list = await loadAllNotifications()
+    const counts = {
+      pending: list.filter((n) => n.status === 'pending').length,
+      approved: list.filter((n) => n.status === 'approved').length,
+      rejected: list.filter((n) => n.status === 'rejected').length
+    }
+    sendJson(res, 200, { notifications: list, counts, storage: pool ? 'neon' : 'memory' })
+    return
+  }
+
+  /* All mutations require admin approval permissions. */
+  const auth = requireAdmin(req)
+  if (!auth.ok) {
+    const err = auth as { ok: false; status: number; error: string }
+    sendJson(res, err.status, { error: err.error })
+    return
+  }
+
+  if (req.method === 'POST') {
+    const validation = await validateBody(req, CreateNotificationSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const body = validation.data
+    if (body.audience === 'customer' && !body.recipientEmail?.trim() && !body.recipientPhone?.trim()) {
+      sendJson(res, 400, { error: 'Provide a customer email or phone, or select All Customers' })
+      return
+    }
+    const record: NotificationRecord = {
+      id: crypto.randomUUID(),
+      type: body.type ?? 'announcement',
+      title: body.title,
+      message: body.message,
+      recipientEmail: body.audience === 'all' ? null : (body.recipientEmail?.trim().toLowerCase() || null),
+      recipientPhone: body.audience === 'all' ? null : (body.recipientPhone?.trim() || null),
+      recipientName: body.audience === 'all' ? 'All Customers' : (body.recipientName?.trim() || null),
+      audience: body.audience ?? 'customer',
+      status: 'pending', // ALWAYS queued for explicit admin confirmation before sending
+      metadata: body.metadata ?? {},
+      createdAt: new Date().toISOString(),
+      reviewedAt: null,
+      reviewedBy: null
+    }
+
+    if (!pool) {
+      memoryNotifications.unshift(record)
+      sendJson(res, 201, { notification: record, storage: 'memory' })
+      return
+    }
+    const insert = () =>
+      query(
+        `INSERT INTO public.notifications
+           (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience, status, metadata, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9::jsonb,$10)`,
+        [
+          record.id,
+          record.type,
+          record.title,
+          record.message,
+          record.recipientEmail,
+          record.recipientPhone,
+          record.recipientName,
+          record.audience,
+          JSON.stringify(record.metadata),
+          record.createdAt
+        ]
+      )
+    try {
+      await insert()
+    } catch (err) {
+      if ((err as { code?: string }).code === '42P01') {
+        await ensureNotificationsTable()
+        await insert()
+      } else {
+        console.error('[api/loyalty?resource=notifications] POST failed:', err)
+        sendJson(res, 502, { error: 'Could not queue notification' })
+        return
+      }
+    }
+    sendJson(res, 201, { notification: record, storage: 'neon' })
+    return
+  }
+
+  if (req.method === 'PATCH') {
+    const id = url.searchParams.get('id')
+    if (!id) {
+      sendJson(res, 400, { error: 'Notification id is required' })
+      return
+    }
+    const validation = await validateBody(req, ReviewNotificationSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const nextStatus: NotificationStatus =
+      validation.data.action === 'approve' ? 'approved' : 'rejected'
+    const reviewedAt = new Date().toISOString()
+    const reviewedBy = auth.user.email || 'admin'
+
+    let current: NotificationRecord | null = null
+    if (!pool) {
+      const idx = memoryNotifications.findIndex((n) => n.id === id)
+      if (idx === -1) {
+        sendJson(res, 404, { error: 'Notification not found' })
+        return
+      }
+      memoryNotifications[idx] = {
+        ...memoryNotifications[idx],
+        status: nextStatus,
+        reviewedAt,
+        reviewedBy
+      }
+      current = memoryNotifications[idx]
+    } else {
+      try {
+        const upd = await query(
+          `UPDATE public.notifications
+           SET status = $1, reviewed_at = $2, reviewed_by = $3
+           WHERE id = $4
+           RETURNING *`,
+          [nextStatus, reviewedAt, reviewedBy, id]
+        )
+        if (!upd.rowCount) {
+          sendJson(res, 404, { error: 'Notification not found' })
+          return
+        }
+        current = mapNotificationRow(upd.rows[0] as Record<string, unknown>)
+      } catch (err) {
+        console.error('[api/loyalty?resource=notifications] PATCH failed:', err)
+        sendJson(res, 502, { error: 'Could not update notification status' })
+        return
+      }
+    }
+
+    /* Only issue the personal reward coupon once the admin explicitly approves it. */
+    let issuedCouponCode: string | null = null
+    if (nextStatus === 'approved' && current.type === 'reward') {
+      const rewardMeta = current.metadata.reward as Partial<Reward> | undefined
+      if (rewardMeta?.code && rewardMeta.value && rewardMeta.expiresAt) {
+        if (pool) {
+          await query(
+            `INSERT INTO public.coupons
+               (id, code, discount_type, discount_value, min_order, max_discount, max_uses, used_count,
+                expires_at, is_active, created_at)
+             VALUES ($1, $2, 'percent', $3, $4, $5, 1, 0, $6, true, now())
+             ON CONFLICT (code) DO UPDATE SET is_active = true`,
+            [
+              crypto.randomUUID(),
+              String(rewardMeta.code).toUpperCase(),
+              Number(rewardMeta.value),
+              Number(rewardMeta.minOrder ?? 0),
+              rewardMeta.maxDiscount != null ? Number(rewardMeta.maxDiscount) : null,
+              String(rewardMeta.expiresAt)
+            ]
+          )
+        } else {
+          memoryRewards.set(String(rewardMeta.code).toUpperCase(), {
+            expiresAt: String(rewardMeta.expiresAt),
+            used: false
+          })
+        }
+        issuedCouponCode = String(rewardMeta.code).toUpperCase()
+      }
+    }
+
+    sendJson(res, 200, {
+      notification: current,
+      issuedCouponCode,
+      storage: pool ? 'neon' : 'memory'
+    })
+    return
+  }
+
+  if (req.method === 'DELETE') {
+    const id = url.searchParams.get('id')
+    if (!id) {
+      sendJson(res, 400, { error: 'Notification id is required' })
+      return
+    }
+    if (!pool) {
+      const idx = memoryNotifications.findIndex((n) => n.id === id)
+      if (idx === -1) {
+        sendJson(res, 404, { error: 'Notification not found' })
+        return
+      }
+      memoryNotifications.splice(idx, 1)
+      sendJson(res, 200, { ok: true, storage: 'memory' })
+      return
+    }
+    try {
+      await query('DELETE FROM public.notifications WHERE id = $1', [id])
+      sendJson(res, 200, { ok: true, storage: 'neon' })
+    } catch (err) {
+      console.error('[api/loyalty?resource=notifications] DELETE failed:', err)
+      sendJson(res, 502, { error: 'Could not delete notification' })
+    }
+    return
+  }
+
+  sendJson(res, 405, { error: 'Method not allowed' })
+}
 
 function phoneKey(raw?: string | null): string {
   return (raw || '').replace(/\D/g, '').slice(-10)
@@ -287,58 +655,20 @@ async function findPublicCoupon(rawCode: string): Promise<PublicCoupon | null> {
   }
 }
 
-async function ensureRewardCoupon(
+function buildSuggestedReward(
   tier: TierKey,
   period: Period,
   bucket: string,
   now: Date,
   email: string,
   phone: string
-): Promise<Reward | null> {
+): Reward | null {
   const code = rewardCodeFor(tier, period, bucket, email, phone)
   if (!code) return null
   const cfg = TIERS[tier]
   const expiresAt = new Date(
     now.getTime() + PERIOD_CONFIG[period].validDays * 24 * 60 * 60 * 1000
   ).toISOString()
-
-  if (pool) {
-    await query(
-      `INSERT INTO public.coupons
-         (id, code, discount_type, discount_value, min_order, max_discount, max_uses, used_count,
-          expires_at, is_active, created_at)
-       VALUES ($1, $2, 'percent', $3, $4, $5, 1, 0, $6, true, now())
-       ON CONFLICT (code) DO NOTHING`,
-      [crypto.randomUUID(), code, cfg.value, cfg.minOrder, cfg.maxDiscount, expiresAt]
-    )
-    const res = await query(
-      `SELECT expires_at, max_uses, used_count, is_active
-       FROM public.coupons WHERE code = $1`,
-      [code]
-    )
-    const row = res.rows[0] as Record<string, unknown> | undefined
-    if (!row || row.is_active === false) return null
-    const used = row.max_uses != null && Number(row.used_count ?? 0) >= Number(row.max_uses)
-    const storedExpiry =
-      row.expires_at != null ? new Date(String(row.expires_at)).toISOString() : expiresAt
-    return {
-      code,
-      label: cfg.label,
-      type: 'percentage',
-      value: cfg.value,
-      maxDiscount: cfg.maxDiscount,
-      minOrder: cfg.minOrder,
-      expiresAt: storedExpiry,
-      used,
-      period
-    }
-  }
-
-  let mem = memoryRewards.get(code)
-  if (!mem) {
-    mem = { expiresAt, used: false }
-    memoryRewards.set(code, mem)
-  }
   return {
     code,
     label: cfg.label,
@@ -346,10 +676,45 @@ async function ensureRewardCoupon(
     value: cfg.value,
     maxDiscount: cfg.maxDiscount,
     minOrder: cfg.minOrder,
-    expiresAt: mem.expiresAt,
-    used: mem.used,
+    expiresAt,
+    used: false,
     period
   }
+}
+
+/** Read-only lookup: only returns a reward coupon if the admin has already approved & issued it. */
+async function lookupIssuedRewardCoupon(
+  tier: TierKey,
+  period: Period,
+  bucket: string,
+  now: Date,
+  email: string,
+  phone: string
+): Promise<Reward | null> {
+  const suggested = buildSuggestedReward(tier, period, bucket, now, email, phone)
+  if (!suggested) return null
+
+  if (pool) {
+    const res = await query(
+      `SELECT expires_at, max_uses, used_count, is_active
+       FROM public.coupons WHERE code = $1`,
+      [suggested.code]
+    )
+    const row = res.rows[0] as Record<string, unknown> | undefined
+    if (!row || row.is_active === false) return null
+    const used = row.max_uses != null && Number(row.used_count ?? 0) >= Number(row.max_uses)
+    const storedExpiry =
+      row.expires_at != null ? new Date(String(row.expires_at)).toISOString() : suggested.expiresAt
+    return {
+      ...suggested,
+      expiresAt: storedExpiry,
+      used
+    }
+  }
+
+  const mem = memoryRewards.get(suggested.code)
+  if (!mem) return null
+  return { ...suggested, expiresAt: mem.expiresAt, used: mem.used }
 }
 
 function findBuyer(buyers: RankedBuyer[], email: string, phone: string): RankedBuyer | null {
@@ -376,12 +741,17 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     return
   }
 
+  const url = new URL(req.url || '/', 'http://localhost')
+
+  if (url.searchParams.get('resource') === 'notifications') {
+    await handleNotifications(req, res)
+    return
+  }
+
   if (req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method not allowed' })
     return
   }
-
-  const url = new URL(req.url || '/', 'http://localhost')
   const periodParam = url.searchParams.get('period')
   const period: Period = periodParam === 'monthly' ? 'monthly' : 'weekly'
   const limit: 5 | 10 = url.searchParams.get('limit') === '5' ? 5 : 10
@@ -409,11 +779,23 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
 
     if (adminView) {
       const top = buyers.slice(0, limit)
+      const allNotifs = await loadAllNotifications().catch(() => [])
+      const statusByCode = new Map<string, NotificationStatus>()
+      for (const n of allNotifs) {
+        const rewardMeta = n.metadata.reward as { code?: string } | undefined
+        if (rewardMeta?.code) statusByCode.set(rewardMeta.code.toUpperCase(), n.status)
+      }
       const topCustomers = []
       for (const b of top) {
         const tier = tierForRank(b.rank)
+        const suggestedReward = tier
+          ? buildSuggestedReward(tier, period, bucket, now, b.email, b.phone)
+          : null
         const reward = tier
-          ? await ensureRewardCoupon(tier, period, bucket, now, b.email, b.phone)
+          ? await lookupIssuedRewardCoupon(tier, period, bucket, now, b.email, b.phone)
+          : null
+        const notificationStatus = suggestedReward
+          ? statusByCode.get(suggestedReward.code.toUpperCase()) ?? null
           : null
         topCustomers.push({
           rank: b.rank,
@@ -422,7 +804,10 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
           phone: b.phone,
           orders: b.orders,
           totalSpent: b.spent,
-          reward
+          tier,
+          reward,
+          suggestedReward,
+          notificationStatus
         })
       }
       sendJson(res, 200, {
@@ -451,7 +836,8 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     if (profile) {
       const tier = tierForRank(found?.rank ?? null)
       if (tier) {
-        reward = await ensureRewardCoupon(tier, period, bucket, now, profile.email, profile.phone)
+        /* Only expose reward coupons after explicit admin approval in the Notifications panel. */
+        reward = await lookupIssuedRewardCoupon(tier, period, bucket, now, profile.email, profile.phone)
       }
     }
 

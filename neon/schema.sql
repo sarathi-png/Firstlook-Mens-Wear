@@ -173,6 +173,25 @@ create table if not exists public.site_settings (
 );
 
 -- ------------------------------------------------------------
+-- Notifications (queued for admin approval before sending to customers)
+-- ------------------------------------------------------------
+create table if not exists public.notifications (
+  id uuid primary key,
+  type text not null default 'announcement' check (type in ('reward','order_update','offer','announcement')),
+  title text not null,
+  message text not null,
+  recipient_email text,
+  recipient_phone text,
+  recipient_name text,
+  audience text not null default 'customer' check (audience in ('customer','all')),
+  status text not null default 'pending' check (status in ('pending','approved','rejected')),
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by text
+);
+
+-- ------------------------------------------------------------
 -- Admin audit log
 -- ------------------------------------------------------------
 create table public.audit_logs (

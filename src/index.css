@@ -157,10 +157,133 @@ html.dark .bg-amber-50 { background-color: rgba(245, 158, 11, 0.12); }
 html.dark .bg-red-50 { background-color: rgba(239, 68, 68, 0.12); }
 html.dark .bg-indigo-50 { background-color: rgba(99, 102, 241, 0.12); }
 html.dark .bg-fuchsia-50 { background-color: rgba(217, 70, 239, 0.12); }
-/* Admin console uses literal white buttons (bg-white text-black) — keep them white
-   even when the storefront dark theme is active on <html>. */
-html.dark .admin-scope .bg-white { background-color: #ffffff; }
-html.dark .admin-scope .bg-white\/95 { background-color: rgba(255, 255, 255, 0.95); }
+/* Admin console shares the storefront's animated light / dark theme.
+   Legacy dark-only utility classes inside older admin views are cleanly mapped
+   to modern Rose/Slate surfaces in both light and dark modes. */
+.admin-theme .rounded-lg { border-radius: 1rem; }
+.admin-theme input, .admin-theme select, .admin-theme textarea {
+  border-radius: 0.75rem;
+}
+.admin-theme *:focus-visible {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+}
+
+/* Light mode mapping for legacy admin surfaces */
+html:not(.dark) .admin-theme [class*="bg-[#080808]"],
+html:not(.dark) .admin-theme [class*="bg-[#0A0A0A]"] {
+  background-color: #f4f5f7;
+}
+html:not(.dark) .admin-theme [class*="bg-[#0F0F0F]"] {
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.03);
+}
+html:not(.dark) .admin-theme [class*="bg-[#141414]"] {
+  background-color: #f8fafc;
+}
+html:not(.dark) .admin-theme [class*="bg-[#1C1C1C]"] {
+  background-color: #f1f5f9;
+}
+html:not(.dark) .admin-theme [class*="border-[#1C1C1C]"],
+html:not(.dark) .admin-theme [class*="border-[#292929]"] {
+  border-color: #e2e8f0;
+}
+html:not(.dark) .admin-theme [class*="text-[#A1A1A1]"] {
+  color: #64748b;
+}
+html:not(.dark) .admin-theme [class*="text-[#E5E5E5]"] {
+  color: #1e293b;
+}
+html:not(.dark) .admin-theme .text-white:not([class*="bg-rose-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-red-"]):not([class*="bg-indigo-"]):not([class*="bg-slate-900"]) {
+  color: #0f172a;
+}
+html:not(.dark) .admin-theme [class*="bg-[#C6A66B]"] {
+  background-color: #e11d48;
+  color: #ffffff !important;
+  border-color: #e11d48 !important;
+  border-radius: 0.75rem;
+}
+html:not(.dark) .admin-theme [class*="hover:bg-[#E4C284]"]:hover {
+  background-color: #be123c;
+}
+html:not(.dark) .admin-theme [class*="text-[#C6A66B]"],
+html:not(.dark) .admin-theme [class*="text-[#E4C284]"] {
+  color: #e11d48;
+}
+html:not(.dark) .admin-theme [class*="bg-[#C6A66B]/15"] {
+  background-color: rgba(225, 29, 72, 0.1);
+}
+html:not(.dark) .admin-theme [class*="focus:border-[#C6A66B]"]:focus {
+  border-color: #fb7185;
+}
+html:not(.dark) .admin-theme [class*="text-emerald-400"] { color: #059669; }
+html:not(.dark) .admin-theme [class*="text-amber-400"] { color: #b45309; }
+html:not(.dark) .admin-theme [class*="text-red-400"] { color: #dc2626; }
+html:not(.dark) .admin-theme [class*="text-indigo-400"] { color: #4338ca; }
+html:not(.dark) .admin-theme [class*="text-blue-400"] { color: #1d4ed8; }
+html:not(.dark) .admin-theme input,
+html:not(.dark) .admin-theme select,
+html:not(.dark) .admin-theme textarea {
+  color-scheme: light;
+  color: #0f172a;
+}
+html:not(.dark) .admin-theme [class*="hover:text-white"]:hover {
+  color: #0f172a;
+}
+
+/* Dark mode mapping for legacy admin surfaces (cohesive midnight slate + rose) */
+html.dark .admin-theme [class*="bg-[#080808]"],
+html.dark .admin-theme [class*="bg-[#0A0A0A]"] {
+  background-color: #0b0e14;
+}
+html.dark .admin-theme [class*="bg-[#0F0F0F]"] {
+  background-color: #12161f;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+html.dark .admin-theme [class*="bg-[#141414]"] {
+  background-color: #171c27;
+}
+html.dark .admin-theme [class*="bg-[#1C1C1C]"] {
+  background-color: #1e2432;
+}
+html.dark .admin-theme [class*="border-[#1C1C1C]"],
+html.dark .admin-theme [class*="border-[#292929]"] {
+  border-color: #2c3445;
+}
+html.dark .admin-theme [class*="text-[#A1A1A1]"] {
+  color: #9aa6ba;
+}
+html.dark .admin-theme [class*="bg-[#C6A66B]"] {
+  background-color: #e11d48;
+  color: #ffffff !important;
+  border-color: #e11d48 !important;
+  border-radius: 0.75rem;
+}
+html.dark .admin-theme [class*="hover:bg-[#E4C284]"]:hover {
+  background-color: #f43f5e;
+}
+html.dark .admin-theme [class*="text-[#C6A66B]"],
+html.dark .admin-theme [class*="text-[#E4C284]"] {
+  color: #fb7185;
+}
+html.dark .admin-theme [class*="bg-[#C6A66B]/15"] {
+  background-color: rgba(244, 63, 94, 0.14);
+}
+html.dark .admin-theme [class*="focus:border-[#C6A66B]"]:focus {
+  border-color: #fb7185;
+}
+html.dark .admin-theme input,
+html.dark .admin-theme select,
+html.dark .admin-theme textarea {
+  color-scheme: dark;
+  color: #f1f5f9;
+}
+/* Ensure active dark-mode pills with bg-white keep high contrast */
+html.dark .admin-theme [class*="bg-white"][class*="text-black"] {
+  background-color: #e11d48;
+  color: #ffffff !important;
+  border-color: #e11d48 !important;
+}
 
 html.dark .border-rose-100 { border-color: rgba(244, 63, 94, 0.18); }
 html.dark .border-rose-200 { border-color: rgba(244, 63, 94, 0.32); }

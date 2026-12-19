@@ -3,7 +3,7 @@
  *
  * Shows the live weekly / monthly top buyers (top 5 or top 10), the signed-in
  * customer's rank and personal reward coupon, plus any active public offers.
- * Reward coupons are issued by /api/loyalty and locked to the customer.
+ * Reward coupons are issued by /api/loyalty only after admin approval and locked to the customer.
  */
 import { Link } from 'react-router-dom'
 import {

@@ -4,8 +4,13 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { fetchOrders, type OrderRecord } from '@/lib/api'
-import { Package, RefreshCw, Heart, Clock, LogOut, Lock, Phone, Mail, UserRound, ArrowRight } from 'lucide-react'
+import {
+  fetchCustomerNotifications,
+  fetchOrders,
+  type NotificationRecord,
+  type OrderRecord
+} from '@/lib/api'
+import { Bell, Package, RefreshCw, Heart, Clock, LogOut, Lock, Phone, Mail, UserRound, ArrowRight } from 'lucide-react'
 
 function formatINR(value: number): string {
   return `₹${Math.round(value).toLocaleString('en-IN')}`
@@ -43,8 +48,24 @@ export default function Account() {
   const [orders, setOrders] = useState<OrderRecord[]>([])
   const [loadingOrders, setLoadingOrders] = useState(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([])
 
   const userEmail = (user?.email || '').toLowerCase()
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    let cancelled = false
+    fetchCustomerNotifications()
+      .then((data) => {
+        if (!cancelled) setNotifications(data.notifications)
+      })
+      .catch(() => {
+        /* ignore notification fetch errors in account sidebar */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated])
 
   useEffect(() => {
     if (!isAuthenticated || !userEmail) return
@@ -232,6 +253,44 @@ export default function Account() {
         </div>
 
         <div className="space-y-4">
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Bell className="w-5 h-5 text-rose-600" />
+                <div className="text-sm font-bold text-slate-900">Notifications</div>
+              </div>
+              {notifications.length > 0 && (
+                <span className="text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 px-2 py-0.5 rounded-full">
+                  {notifications.length}
+                </span>
+              )}
+            </div>
+            {notifications.length === 0 ? (
+              <p className="text-[12px] text-slate-500">
+                No approved updates yet. Order updates and exclusive reward codes will appear here once sent by the store.
+              </p>
+            ) : (
+              <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                {notifications.map((n) => (
+                  <div key={n.id} className="rounded-xl bg-slate-50 border border-slate-200/70 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-bold text-slate-900">{n.title}</span>
+                      <span className="text-[10px] uppercase tracking-wide text-slate-400">
+                        {formatDate(n.reviewedAt || n.createdAt)}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-slate-600 mt-1 leading-relaxed">{n.message}</p>
+                    {typeof (n.metadata as { reward?: { code?: string } })?.reward?.code === 'string' && (
+                      <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 text-[11px] font-mono font-bold text-rose-600">
+                        {(n.metadata as { reward?: { code?: string } }).reward?.code}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
             <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mb-3">
               <Package className="w-5 h-5" />

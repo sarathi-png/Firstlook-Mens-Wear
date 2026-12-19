@@ -486,6 +486,8 @@ export interface CouponRecord {
   value: number
   minOrder: number
   maxDiscount?: number | null
+  maxUses?: number | null
+  usedCount?: number
   startsAt?: string | null
   expiresAt?: string | null
   isActive: boolean
@@ -498,6 +500,7 @@ export interface CouponPayload {
   value: number
   minOrder?: number
   maxDiscount?: number | null
+  maxUses?: number | null
   startsAt?: string | null
   expiresAt?: string | null
   isActive?: boolean
@@ -622,7 +625,10 @@ export interface LoyaltyAdminCustomer {
   phone: string
   orders: number
   totalSpent: number
+  tier?: LoyaltyTier | null
   reward: LoyaltyReward | null
+  suggestedReward?: LoyaltyReward | null
+  notificationStatus?: NotificationStatus | null
 }
 
 export interface LoyaltyAdminResponse {
@@ -664,6 +670,112 @@ export async function fetchLoyaltyAdmin(params: {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load top buyers')
   return data as LoyaltyAdminResponse
+}
+
+/* ---------------------------------------------------------------- Notifications (admin approval queue) */
+
+export type NotificationType = 'reward' | 'order_update' | 'offer' | 'announcement'
+export type NotificationStatus = 'pending' | 'approved' | 'rejected'
+export type NotificationAudience = 'customer' | 'all'
+
+export interface NotificationRecord {
+  id: string
+  type: NotificationType
+  title: string
+  message: string
+  recipientEmail: string | null
+  recipientPhone: string | null
+  recipientName: string | null
+  audience: NotificationAudience
+  status: NotificationStatus
+  metadata: Record<string, unknown>
+  createdAt: string
+  reviewedAt: string | null
+  reviewedBy: string | null
+}
+
+export interface CreateNotificationPayload {
+  type: NotificationType
+  title: string
+  message: string
+  audience: NotificationAudience
+  recipientEmail?: string | null
+  recipientPhone?: string | null
+  recipientName?: string | null
+  metadata?: Record<string, unknown>
+}
+
+export async function fetchNotificationsAdmin(): Promise<{
+  notifications: NotificationRecord[]
+  counts: { pending: number; approved: number; rejected: number }
+  storage: string
+}> {
+  const res = await request('/api/loyalty?resource=notifications', { headers: authHeaders() })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load notifications')
+  return data as {
+    notifications: NotificationRecord[]
+    counts: { pending: number; approved: number; rejected: number }
+    storage: string
+  }
+}
+
+export async function fetchCustomerNotifications(): Promise<{
+  notifications: NotificationRecord[]
+  storage: string
+}> {
+  const res = await request('/api/loyalty?resource=notifications&scope=customer', {
+    headers: authHeaders()
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load notifications')
+  return data as { notifications: NotificationRecord[]; storage: string }
+}
+
+export async function queueNotification(payload: CreateNotificationPayload): Promise<{
+  notification: NotificationRecord
+  storage: string
+}> {
+  const res = await request('/api/loyalty?resource=notifications', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(payload)
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to queue notification')
+  return data as { notification: NotificationRecord; storage: string }
+}
+
+export async function reviewNotification(
+  id: string,
+  action: 'approve' | 'reject'
+): Promise<{
+  notification: NotificationRecord
+  issuedCouponCode: string | null
+  storage: string
+}> {
+  const res = await request(`/api/loyalty?resource=notifications&id=${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(),
+    body: JSON.stringify({ action })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to update notification')
+  return data as {
+    notification: NotificationRecord
+    issuedCouponCode: string | null
+    storage: string
+  }
+}
+
+export async function deleteNotification(id: string): Promise<{ ok: boolean; storage: string }> {
+  const res = await request(`/api/loyalty?resource=notifications&id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to delete notification')
+  return data as { ok: boolean; storage: string }
 }
 
 /* ---------------------------------------------------------------- Categories (admin) */
