@@ -7,6 +7,8 @@ import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/contexts/ToastContext'
+import { useDiscountZone } from '@/hooks/useDiscountZone'
+import { DiscountZone } from '@/components/DiscountZone'
 import { trackEvent } from '@/lib/api'
 import { Truck, RefreshCw, MapPin, ShieldCheck, ArrowLeft } from 'lucide-react'
 import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
@@ -19,7 +21,18 @@ export default function Checkout() {
   const navigate = useNavigate()
   const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
   const delivery = 99
-  const total = subtotal + delivery
+  const zone = useDiscountZone(subtotal)
+  const {
+    couponInput,
+    setCouponInput,
+    applyCoupon,
+    clearCoupon,
+    applied,
+    discount,
+    total,
+    message,
+    checking
+  } = zone
 
   const [checkoutForm, setCheckoutForm] = useState({
     fullName: user?.full_name || '',
@@ -33,7 +46,6 @@ export default function Checkout() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD')
   const [orderPlaced, setOrderPlaced] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  const [coupon, setCoupon] = useState('')
 
   useEffect(() => {
     if (cart.length === 0 && !orderPlaced) {
@@ -91,14 +103,15 @@ export default function Checkout() {
             price: c.product.price
           })),
           subtotal,
-          discount: 0,
+          discount,
           delivery,
           total,
-          coupon: coupon.trim() || undefined
+          coupon: applied && discount > 0 ? applied.code : undefined
         },
         idempotencyKey
       )
       if (order) {
+        clearCoupon()
         navigate('/order-confirmed', { replace: true, state: { order } })
         showToast('Order placed successfully', `Order #${order.id.replace('#', '')}`)
         trackEvent({
@@ -219,14 +232,45 @@ export default function Checkout() {
                 <label htmlFor="checkout-coupon" className="text-[12px] font-semibold text-slate-600">
                   Coupon Code (optional)
                 </label>
-                <input
-                  id="checkout-coupon"
-                  value={coupon}
-                  onChange={(e) => setCoupon(e.target.value.toUpperCase())}
-                  autoComplete="off"
-                  placeholder="e.g. WELCOME10"
-                  className={fieldBase}
-                />
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    id="checkout-coupon"
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void applyCoupon()
+                      }
+                    }}
+                    autoComplete="off"
+                    placeholder="e.g. WELCOME10"
+                    className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-rose-400 focus:ring-4 focus:ring-rose-500/10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void applyCoupon()}
+                    disabled={checking}
+                    className="shrink-0 bg-slate-900 text-white px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {checking ? 'Checking…' : applied ? 'Reapply' : 'Apply'}
+                  </button>
+                </div>
+                {message && (
+                  <div
+                    role="status"
+                    className={`mt-1.5 text-[11px] leading-relaxed ${
+                      message.kind === 'ok'
+                        ? 'text-emerald-600'
+                        : message.kind === 'info'
+                          ? 'text-slate-500'
+                          : 'text-red-600'
+                    }`}
+                  >
+                    {message.text}
+                  </div>
+                )}
+                <DiscountZone zone={zone} className="mt-3" />
               </div>
             </div>
           </div>
@@ -336,10 +380,12 @@ export default function Checkout() {
               <span>Subtotal</span>
               <span>₹{subtotal.toLocaleString('en-IN')}</span>
             </div>
-            <div className="flex justify-between text-emerald-600">
-              <span>Discount {coupon ? `(${coupon})` : ''}</span>
-              <span>-₹0</span>
-            </div>
+            {applied && discount > 0 && (
+              <div className="flex justify-between text-emerald-600">
+                <span>Discount ({applied.code})</span>
+                <span className="font-semibold">-₹{discount.toLocaleString('en-IN')}</span>
+              </div>
+            )}
             <div className="flex justify-between text-slate-600">
               <span>Delivery charges</span>
               <span className="font-semibold text-slate-900">₹{delivery.toLocaleString('en-IN')}</span>

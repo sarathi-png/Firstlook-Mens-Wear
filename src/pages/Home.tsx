@@ -21,6 +21,7 @@ import { useProducts } from '@/hooks/useProducts'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
 import { ProductCard } from '@/components/ProductCard'
+import { HeroCardStack } from '@/components/HeroCardStack'
 import type { Product } from '@/lib/api'
 
 const CATEGORY_CARDS = [
@@ -46,9 +47,6 @@ const CATEGORY_CARDS = [
   }
 ]
 
-const HERO_IMAGE =
-  'https://images.unsplash.com/photo-1617137968427-85924c800a22?w=1200&auto=format&fit=crop&q=80'
-
 const TRUST_ITEMS = [
   { icon: Truck, title: 'Fast Dispatch', desc: 'Quick delivery across India' },
   { icon: Banknote, title: 'Cash on Delivery', desc: 'Pay when your order arrives' },
@@ -71,6 +69,11 @@ export default function Home() {
     return source.slice(0, 8)
   }, [list])
 
+  const heroProducts = useMemo(
+    () => (featured.length ? featured : list).filter((p) => p.image || p.images?.length).slice(0, 6),
+    [featured, list]
+  )
+
   const deals = useMemo(
     () => list.filter((p) => p.price <= 1499 && p.stock > 0).slice(0, 4),
     [list]
@@ -88,12 +91,13 @@ export default function Home() {
   }
 
   return (
-    <div className="bg-[#F4F5F7]">
+    <div className="bg-[#F4F5F7] dark:bg-[#0b0e14]">
       {/* Hero */}
       <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-5 md:pt-7">
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-rose-900 text-white">
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0b0f1a] via-[#151b2b] to-[#3b0d1a] text-white">
           <div className="absolute inset-0 opacity-25 bg-[radial-gradient(circle_at_80%_20%,#fb7185,transparent_55%)]" />
-          <div className="relative grid lg:grid-cols-[1.05fr_0.95fr] gap-8 items-center p-6 sm:p-10 lg:p-14">
+          <div className="absolute -left-24 bottom-0 h-72 w-72 rounded-full bg-rose-500/10 blur-3xl" aria-hidden="true" />
+          <div className="relative grid lg:grid-cols-[1.02fr_0.98fr] gap-6 lg:gap-8 items-center p-6 sm:p-9 lg:p-12">
             <div>
               <span className="inline-flex items-center gap-1.5 bg-white/10 border border-white/15 backdrop-blur px-3 py-1.5 rounded-full text-[11px] font-semibold tracking-wide uppercase">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" /> New Season · 2026 Collection
@@ -133,19 +137,8 @@ export default function Home() {
                 </span>
               </div>
             </div>
-            <div className="relative hidden sm:block">
-              <div className="relative rounded-2xl overflow-hidden border border-white/15 shadow-2xl aspect-[4/3] max-w-[520px] ml-auto">
-                <img
-                  src={list.find((p) => p.image)?.image || HERO_IMAGE}
-                  alt="First Look Menswear featured style"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
-                <div className="absolute left-4 bottom-4 bg-white/95 text-slate-900 rounded-xl px-4 py-3 shadow-lg">
-                  <div className="text-[10px] tracking-[0.12em] text-rose-600 font-bold uppercase">Starting at</div>
-                  <div className="text-xl font-extrabold">₹{list.length ? Math.min(...list.map((p) => p.price)).toLocaleString('en-IN') : '999'}</div>
-                </div>
-              </div>
+            <div className="relative w-full min-w-0">
+              <HeroCardStack products={heroProducts} loading={loading} />
             </div>
           </div>
         </div>
@@ -274,7 +267,7 @@ export default function Home() {
           </Link>
           <Link
             to="/shop?category=Leather%20Jackets"
-            className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-800 to-slate-950 text-white p-6 min-h-[170px] flex flex-col justify-between group"
+            className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#1e293b] to-[#020617] text-white p-6 min-h-[170px] flex flex-col justify-between group"
           >
             <BadgeCheck className="w-6 h-6 text-rose-300" />
             <div>

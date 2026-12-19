@@ -553,6 +553,119 @@ export async function deleteCoupon(id: string): Promise<{ ok: boolean; storage: 
   return res.json()
 }
 
+/* ---------------------------------------------------------------- Loyalty / Discount Zone */
+
+export type LoyaltyPeriod = 'weekly' | 'monthly'
+export type LoyaltyLimit = 5 | 10
+export type LoyaltyTier = 'top5' | 'top10'
+
+export interface LoyaltyCoupon {
+  code: string
+  type: 'percentage' | 'fixed'
+  value: number
+  minOrder: number
+  maxDiscount: number | null
+  expiresAt: string | null
+}
+
+export interface LoyaltyReward {
+  code: string
+  label: string
+  type: 'percentage'
+  value: number
+  maxDiscount: number
+  minOrder: number
+  expiresAt: string
+  used: boolean
+  period: LoyaltyPeriod
+}
+
+export interface LoyaltyTopCustomer {
+  rank: number
+  name: string
+  orders: number
+  totalSpent: number
+  isCurrentUser?: boolean
+}
+
+export interface LoyaltyCurrentUser {
+  rank: number | null
+  orders: number
+  totalSpent: number
+  tier: LoyaltyTier | null
+  qualified: boolean
+  reward: LoyaltyReward | null
+  toTop5: number | null
+  toTop10: number | null
+}
+
+export interface LoyaltyResponse {
+  period: LoyaltyPeriod
+  limit: LoyaltyLimit
+  windowStart: string
+  generatedAt: string
+  topCustomers: LoyaltyTopCustomer[]
+  top5Cutoff: number | null
+  top10Cutoff: number | null
+  coupons: LoyaltyCoupon[]
+  lookup?: LoyaltyCoupon | null
+  currentUser: LoyaltyCurrentUser | null
+  signedIn: boolean
+  adminView: false
+  storage: string
+}
+
+export interface LoyaltyAdminCustomer {
+  rank: number
+  name: string
+  email: string
+  phone: string
+  orders: number
+  totalSpent: number
+  reward: LoyaltyReward | null
+}
+
+export interface LoyaltyAdminResponse {
+  period: LoyaltyPeriod
+  limit: LoyaltyLimit
+  windowStart: string
+  generatedAt: string
+  topCustomers: LoyaltyAdminCustomer[]
+  top5Cutoff: number | null
+  top10Cutoff: number | null
+  coupons: LoyaltyCoupon[]
+  adminView: true
+  storage: string
+}
+
+export async function fetchLoyalty(params: {
+  period: LoyaltyPeriod
+  limit: LoyaltyLimit
+  code?: string
+}): Promise<LoyaltyResponse> {
+  const qs = new URLSearchParams({ period: params.period, limit: String(params.limit) })
+  if (params.code) qs.set('code', params.code.trim().toUpperCase())
+  const res = await request(`/api/loyalty?${qs.toString()}`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load the discount zone')
+  return data as LoyaltyResponse
+}
+
+export async function fetchLoyaltyAdmin(params: {
+  period: LoyaltyPeriod
+  limit: LoyaltyLimit
+}): Promise<LoyaltyAdminResponse> {
+  const qs = new URLSearchParams({
+    period: params.period,
+    limit: String(params.limit),
+    view: 'admin'
+  })
+  const res = await request(`/api/loyalty?${qs.toString()}`, { headers: authHeaders() })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load top buyers')
+  return data as LoyaltyAdminResponse
+}
+
 /* ---------------------------------------------------------------- Categories (admin) */
 
 export interface CategoryRecord {

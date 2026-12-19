@@ -153,7 +153,7 @@ export default function Contact() {
               </div>
             </div>
           </div>
-          <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 sm:p-6 rounded-2xl">
+          <div className="bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white p-5 sm:p-6 rounded-2xl">
             <div className="text-[11px] tracking-[0.14em] text-rose-300 font-bold uppercase">Location</div>
             <div className="text-base font-bold mt-1.5">Sendurai, Ariyalur District, Tamil Nadu</div>
             <p className="text-xs text-slate-300 mt-2 leading-relaxed">

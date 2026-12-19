@@ -61,7 +61,7 @@ export default function Collections() {
 
   return (
     <section className="max-w-[1400px] mx-auto px-4 md:px-6 py-8 md:py-10">
-      <div className="bg-gradient-to-br from-slate-900 via-slate-800 to-rose-900 text-white rounded-3xl p-6 sm:p-10 relative overflow-hidden">
+      <div className="bg-gradient-to-br from-[#0b0f1a] via-[#151b2b] to-[#3b0d1a] text-white rounded-3xl p-6 sm:p-10 relative overflow-hidden">
         <div className="absolute inset-0 opacity-25 bg-[radial-gradient(circle_at_85%_20%,#fb7185,transparent_55%)]" />
         <div className="relative">
           <span className="inline-flex items-center gap-1.5 bg-white/10 border border-white/15 px-3 py-1.5 rounded-full text-[11px] font-semibold tracking-wide uppercase">
@@ -84,7 +84,7 @@ export default function Collections() {
             <Link
               key={c.id}
               to={href}
-              className="group relative block rounded-3xl overflow-hidden border border-slate-200/80 bg-slate-900 focus-visible:outline-2 focus-visible:outline-rose-500"
+              className="group relative block rounded-3xl overflow-hidden border border-slate-200/80 bg-[#0b0f1a] focus-visible:outline-2 focus-visible:outline-rose-500"
             >
               <div className="aspect-[16/10] overflow-hidden">
                 <img
@@ -93,7 +93,7 @@ export default function Collections() {
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
                   loading="lazy"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/35 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#020617] via-[#020617]/35 to-transparent" />
               </div>
               <div className="absolute bottom-0 p-5 sm:p-7 w-full">
                 <div className="text-[11px] tracking-[0.14em] text-rose-300 font-semibold">

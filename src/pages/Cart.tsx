@@ -1,31 +1,28 @@
 /**
  * Shopping cart page — light marketplace style.
  */
-import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
+import { useDiscountZone } from '@/hooks/useDiscountZone'
+import { DiscountZone } from '@/components/DiscountZone'
 import { Trash2, Minus, Plus, ShoppingBag, ArrowRight, ShieldCheck, Truck, Tag, ChevronLeft } from 'lucide-react'
 
 export default function Cart() {
   const navigate = useNavigate()
   const { cart, setQty, remove, cartCount } = useCart()
   const subtotal = cart.reduce((a, b) => a + b.product.price * b.qty, 0)
-  const [coupon, setCoupon] = useState('')
-  const [couponApplied, setCouponApplied] = useState(false)
-  const [couponMessage, setCouponMessage] = useState<string | null>(null)
+  const zone = useDiscountZone(subtotal)
+  const {
+    couponInput,
+    setCouponInput,
+    applyCoupon,
+    applied,
+    discount,
+    total,
+    message,
+    checking
+  } = zone
   const delivery = 99
-  const total = subtotal + delivery
-
-  const applyCoupon = () => {
-    const code = coupon.trim().toUpperCase()
-    if (code) {
-      setCouponApplied(true)
-      setCouponMessage(`"${code}" applied — discount will be confirmed at checkout.`)
-    } else {
-      setCouponApplied(false)
-      setCouponMessage('Enter a coupon code.')
-    }
-  }
 
   if (cart.length === 0) {
     return (
@@ -139,40 +136,60 @@ export default function Cart() {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 lg:sticky lg:top-[124px]">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
           <h3 className="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2">
             <Tag className="w-4 h-4 text-rose-600" /> Order Summary
           </h3>
           <div className="flex gap-2 mb-1.5">
             <input
-              value={coupon}
-              onChange={(e) => setCoupon(e.target.value.toUpperCase())}
+              value={couponInput}
+              onChange={(e) => setCouponInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void applyCoupon()
+                }
+              }}
               placeholder="Coupon code"
               aria-label="Coupon code"
+              autoComplete="off"
               className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-rose-400"
             />
             <button
               type="button"
-              onClick={applyCoupon}
-              className="bg-slate-900 text-white px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-800"
+              onClick={() => void applyCoupon()}
+              disabled={checking}
+              className="bg-slate-900 text-white px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-800 disabled:opacity-60"
             >
-              Apply
+              {checking ? 'Checking…' : applied ? 'Reapply' : 'Apply'}
             </button>
           </div>
-          {couponMessage && (
-            <div className={`text-[11px] mb-3 ${couponApplied ? 'text-emerald-600' : 'text-red-600'}`}>
-              {couponMessage}
+          {message && (
+            <div
+              role="status"
+              className={`text-[11px] leading-relaxed ${
+                message.kind === 'ok'
+                  ? 'text-emerald-600'
+                  : message.kind === 'info'
+                    ? 'text-slate-500'
+                    : 'text-red-600'
+              }`}
+            >
+              {message.text}
             </div>
           )}
-          <div className="space-y-2.5 text-sm mb-5 mt-3">
+
+          <DiscountZone zone={zone} className="mt-3 mb-4" />
+
+          <div className="space-y-2.5 text-sm mb-5">
             <div className="flex justify-between text-slate-600">
               <span>Subtotal</span>
               <span className="font-medium text-slate-800">₹{subtotal.toLocaleString('en-IN')}</span>
             </div>
-            {couponApplied && coupon && (
+            {applied && discount > 0 && (
               <div className="flex justify-between text-emerald-600">
-                <span>Discount ({coupon.trim().toUpperCase()})</span>
-                <span>-₹0</span>
+                <span>Discount ({applied.code})</span>
+                <span className="font-semibold">-₹{discount.toLocaleString('en-IN')}</span>
               </div>
             )}
             <div className="flex justify-between text-slate-600">

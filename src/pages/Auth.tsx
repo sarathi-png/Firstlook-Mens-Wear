@@ -179,7 +179,7 @@ export default function Auth() {
     'w-full mt-1.5 bg-white border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-rose-400 focus:ring-4 focus:ring-rose-500/10'
 
   return (
-    <section className="min-h-[calc(100vh-110px)] bg-gradient-to-b from-rose-50 via-[#F4F5F7] to-white px-4 py-10 sm:py-14 flex items-center justify-center">
+    <section className="min-h-[calc(100vh-110px)] bg-gradient-to-b from-rose-50 via-[#F4F5F7] to-white dark:from-[#1a1018] dark:via-[#0b0e14] dark:to-[#0b0e14] px-4 py-10 sm:py-14 flex items-center justify-center">
       <div className="max-w-[460px] w-full">
         <div className="mb-6 text-center">
           <Link to="/" className="inline-flex items-center justify-center gap-2.5 mb-4" aria-label="First Look Menswear home">

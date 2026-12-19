@@ -15,6 +15,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { AuthProvider } from '@/contexts/AuthContext'
 import { CartProvider } from '@/contexts/CartContext'
 import { ToastProvider } from '@/contexts/ToastContext'
+import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Navbar } from '@/components/Navbar'
 import { Footer } from '@/components/Footer'
 import Home from '@/pages/Home'
@@ -39,7 +40,7 @@ function AppShell({ children }: { children: ReactNode }) {
   }, [pathname])
 
   return (
-    <div className="min-h-screen bg-[#F4F5F7] text-slate-900 selection:bg-rose-200/60">
+    <div className="min-h-screen bg-[#F4F5F7] dark:bg-[#0b0e14] text-slate-900 selection:bg-rose-200/60">
       {!hideChrome && <Navbar />}
       <main>{children}</main>
       {!hideChrome && <Footer />}
@@ -49,30 +50,32 @@ function AppShell({ children }: { children: ReactNode }) {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <CartProvider>
-        <ToastProvider>
-          <BrowserRouter>
-            <AppShell>
-              <Routes>
-                <Route path="/" element={<Home />} />
-                <Route path="/collections" element={<Collections />} />
-                <Route path="/shop" element={<Shop />} />
-                <Route path="/product/:id" element={<ProductDetail />} />
-                <Route path="/cart" element={<Cart />} />
-                <Route path="/checkout" element={<Checkout />} />
-                <Route path="/order-confirmed" element={<OrderConfirmed />} />
-                <Route path="/contact" element={<Contact />} />
-                <Route path="/account" element={<Account />} />
-                <Route path="/auth" element={<Auth />} />
-                <Route path="/admin" element={<Suspense fallback={<div className="min-h-screen bg-[#080808]" />}><Admin /></Suspense>} />
-                <Route path="/admin/login" element={<Navigate to="/auth?mode=admin" replace />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </AppShell>
-          </BrowserRouter>
-        </ToastProvider>
-      </CartProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <CartProvider>
+          <ToastProvider>
+            <BrowserRouter>
+              <AppShell>
+                <Routes>
+                  <Route path="/" element={<Home />} />
+                  <Route path="/collections" element={<Collections />} />
+                  <Route path="/shop" element={<Shop />} />
+                  <Route path="/product/:id" element={<ProductDetail />} />
+                  <Route path="/cart" element={<Cart />} />
+                  <Route path="/checkout" element={<Checkout />} />
+                  <Route path="/order-confirmed" element={<OrderConfirmed />} />
+                  <Route path="/contact" element={<Contact />} />
+                  <Route path="/account" element={<Account />} />
+                  <Route path="/auth" element={<Auth />} />
+                  <Route path="/admin" element={<Suspense fallback={<div className="min-h-screen bg-[#080808]" />}><div className="admin-scope"><Admin /></div></Suspense>} />
+                  <Route path="/admin/login" element={<Navigate to="/auth?mode=admin" replace />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </AppShell>
+            </BrowserRouter>
+          </ToastProvider>
+        </CartProvider>
+      </AuthProvider>
+    </ThemeProvider>
   )
 }

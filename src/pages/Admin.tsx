@@ -16,6 +16,7 @@ import {
   fetchCoupons,
   fetchCustomers,
   fetchAnalyticsStats,
+  fetchLoyaltyAdmin,
   fetchOrders,
   fetchProducts,
   updateCategory,
@@ -26,7 +27,10 @@ import {
   type CustomerRecord,
   type OrderRecord,
   type Product,
-  type AnalyticsStats
+  type AnalyticsStats,
+  type LoyaltyAdminResponse,
+  type LoyaltyLimit,
+  type LoyaltyPeriod
 } from '@/lib/api'
 import {
   CATEGORY_OPTIONS,
@@ -2091,6 +2095,183 @@ function newCouponForm(code = ''): CouponFormState {
   return { name: '', code, type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }
 }
 
+function AdminLoyaltyZone() {
+  const [period, setPeriod] = useState<LoyaltyPeriod>('weekly')
+  const [limit, setLimit] = useState<LoyaltyLimit>(10)
+  const [data, setData] = useState<LoyaltyAdminResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetchLoyaltyAdmin({ period, limit })
+        if (active) {
+          setData(res)
+          setError(null)
+        }
+      } catch (err) {
+        if (active) {
+          setData(null)
+          setError(err instanceof Error ? err.message : 'Failed to load top buyers')
+        }
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [period, limit, tick])
+
+  const fresh = Boolean(data && data.period === period && data.limit === limit)
+  const rows = fresh && data ? data.topCustomers : []
+  const busy = loading || (Boolean(data) && !fresh)
+  const formatINR = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`
+
+  return (
+    <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px] mt-4">
+      <div className="flex items-start justify-between gap-3 mb-1">
+        <div>
+          <h2 className="text-sm font-semibold">Top Buyers — Discount Zone</h2>
+          <p className="text-[11px] text-[#A1A1A1] mt-0.5">
+            Customers ranked by confirmed purchases. Reward coupons are issued automatically.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setTick((t) => t + 1)}
+          title="Refresh top buyers"
+          aria-label="Refresh top buyers"
+          className="p-1.5 text-[#A1A1A1] hover:text-white transition-colors"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 mt-3 mb-3">
+        {(['weekly', 'monthly'] as const).map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => setPeriod(p)}
+            aria-pressed={period === p}
+            className={`px-2.5 py-1.5 text-[11px] font-semibold capitalize border transition-colors ${
+              period === p
+                ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:text-white'
+            }`}
+          >
+            {p}
+          </button>
+        ))}
+        <span className="w-px h-4 bg-[#292929] mx-1" aria-hidden="true" />
+        {([5, 10] as const).map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => setLimit(n)}
+            aria-pressed={limit === n}
+            className={`px-2.5 py-1.5 text-[11px] font-semibold border transition-colors ${
+              limit === n
+                ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:text-white'
+            }`}
+          >
+            Top {n}
+          </button>
+        ))}
+      </div>
+
+      {busy ? (
+        <div className="text-center py-6 text-xs text-[#A1A1A1]">Ranking buyers…</div>
+      ) : error ? (
+        <div className="text-center py-6 text-xs text-red-400">{error}</div>
+      ) : rows.length === 0 ? (
+        <div className="text-center py-6 text-xs text-[#A1A1A1]">
+          No confirmed orders {period === 'weekly' ? 'this week' : 'this month'} yet.
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10.5px] text-[#A1A1A1] mb-2">
+            <span>
+              Top 5 cutoff:{' '}
+              <span className="text-white font-semibold">
+                {data?.top5Cutoff != null ? formatINR(data.top5Cutoff) : '—'}
+              </span>
+            </span>
+            <span>
+              Top 10 cutoff:{' '}
+              <span className="text-white font-semibold">
+                {data?.top10Cutoff != null ? formatINR(data.top10Cutoff) : '—'}
+              </span>
+            </span>
+            <span>
+              Window from{' '}
+              {data ? new Date(data.windowStart).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {rows.map((c) => (
+              <div
+                key={`${c.rank}-${c.email || c.phone || c.name}`}
+                className="p-2.5 border border-[#292929] rounded bg-[#141414] flex items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    className={`w-6 h-6 shrink-0 grid place-items-center text-[10px] font-bold ${
+                      c.rank <= 5 ? 'bg-[#C6A66B] text-black' : 'bg-[#292929] text-[#E5E5E5]'
+                    }`}
+                  >
+                    {c.rank}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">{c.name || 'Customer'}</div>
+                    <div className="text-[10px] text-[#A1A1A1] truncate">
+                      {[c.email, c.phone].filter(Boolean).join(' · ') || 'No contact on order'}
+                    </div>
+                    {c.reward ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`font-mono text-[10px] tracking-wide ${
+                            c.reward.used ? 'text-[#A1A1A1] line-through' : 'text-[#C6A66B]'
+                          }`}
+                        >
+                          {c.reward.code}
+                        </span>
+                        <span className="text-[9.5px] text-[#A1A1A1]">
+                          {c.reward.value}% up to {formatINR(c.reward.maxDiscount)} · min{' '}
+                          {formatINR(c.reward.minOrder)} · {c.reward.used ? 'Used' : 'Unused'}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[10px] text-[#A1A1A1]">No reward code</div>
+                    )}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="text-xs font-bold text-white">{formatINR(c.totalSpent)}</div>
+                  <div className="text-[10px] text-[#A1A1A1]">
+                    {c.orders} order{c.orders === 1 ? '' : 's'}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <p className="mt-3 text-[10px] leading-relaxed text-[#A1A1A1]/80">
+        Top 5 buyers receive a personal 15% OFF coupon (max ₹750, min order ₹999); ranks 6–10
+        receive 10% OFF (max ₹500, min order ₹799). Codes are single-use, expire after 10 days
+        (weekly) or 40 days (monthly), and only work for the linked customer account.
+      </p>
+    </div>
+  )
+}
+
 function AdminOffers() {
   const [coupons, setCoupons] = useState<CouponRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -2256,6 +2437,10 @@ function AdminOffers() {
       </div>
     )
   }
+
+  /* Auto-issued personal reward coupons (FLT…) are managed from Top Buyers below. */
+  const rewardCodePattern = /^FLT(5|10)[WM]-/
+  const regularCoupons = coupons.filter((c) => !rewardCodePattern.test(c.code))
 
   return (
     <div>
@@ -2439,13 +2624,13 @@ function AdminOffers() {
             <h2 className="text-sm font-semibold">Active Coupons</h2>
           {error && <span className="text-xs text-red-400">{error}</span>}
         </div>
-        {coupons.length === 0 ? (
+        {regularCoupons.length === 0 ? (
           <div className="text-center py-6 text-xs text-[#A1A1A1]">
             No coupons yet. Create your first discount code above.
           </div>
         ) : (
           <div className="space-y-2">
-            {coupons.map((c) => (
+            {regularCoupons.map((c) => (
               <div
                 key={c.id}
                 className={`p-3 border rounded bg-[#141414] flex items-center justify-between gap-3 ${
@@ -2504,6 +2689,8 @@ function AdminOffers() {
         )}
         {saved && <div className="mt-3 text-xs text-emerald-400">{saved}</div>}
       </div>
+
+      <AdminLoyaltyZone />
     </div>
   )
 }

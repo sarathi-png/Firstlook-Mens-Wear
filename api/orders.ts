@@ -254,6 +254,35 @@ export default async function handler(
 
 const DELIVERY_FEE = 99
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const LOYALTY_CODE_RE = /^FLT(5|10)([WM])-(\d{6}|\d{4})-([A-F0-9]{6})$/
+
+/**
+ * Personal reward coupons (issued by /api/loyalty) embed the period bucket and
+ * an owner hash of the customer's email or phone. Only the linked customer may
+ * redeem them, even if the code is shared.
+ */
+function loyaltyCodeMatches(code: string, email?: string | null, phone?: string | null): boolean {
+  const m = LOYALTY_CODE_RE.exec(code)
+  if (!m) return false
+  const prefix = `FLT${m[1]}${m[2]}`
+  const bucket = m[3]
+  const suffix = m[4]
+  const owners = new Set<string>()
+  const em = (email || '').trim().toLowerCase()
+  if (em) owners.add(em)
+  const ph = (phone || '').replace(/\D/g, '').slice(-10)
+  if (ph) owners.add(ph)
+  for (const owner of owners) {
+    const hash = crypto
+      .createHash('sha256')
+      .update(`fl-loyalty-v1:${prefix}:${bucket}:${owner}`)
+      .digest('hex')
+      .slice(0, 6)
+      .toUpperCase()
+    if (hash === suffix) return true
+  }
+  return false
+}
 
 class OrderError extends Error {
   constructor(public status: number, message: string) {
@@ -339,6 +368,16 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
     let discount = 0
     const couponCode = (body.coupon || '').trim().toUpperCase()
     if (couponCode) {
+      if (
+        LOYALTY_CODE_RE.test(couponCode) &&
+        !loyaltyCodeMatches(
+          couponCode,
+          typeof body.email === 'string' ? body.email : '',
+          typeof body.phone === 'string' ? body.phone : ''
+        )
+      ) {
+        throw new OrderError(400, 'This reward coupon is linked to another customer account')
+      }
       const c = await client.query(
         `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count, expires_at, is_active
          FROM public.coupons WHERE code = $1 FOR UPDATE`,

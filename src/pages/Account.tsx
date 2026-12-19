@@ -292,7 +292,7 @@ export default function Account() {
             </div>
           </Link>
 
-          <div className="bg-gradient-to-br from-rose-50 to-fuchsia-50 border border-rose-100 rounded-2xl p-5">
+          <div className="bg-gradient-to-br from-rose-50 to-fuchsia-50 dark:from-rose-500/10 dark:to-fuchsia-500/10 border border-rose-100 rounded-2xl p-5">
             <Heart className="w-5 h-5 text-rose-600 mb-2" />
             <div className="text-[12.5px] text-slate-600">
               Save pieces you love by adding them to your bag.
