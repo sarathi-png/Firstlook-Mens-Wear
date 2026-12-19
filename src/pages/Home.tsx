@@ -66,11 +66,6 @@ export default function Home() {
     [featured, list]
   )
 
-  const deals = useMemo(
-    () => list.filter((p) => p.price <= 1499 && p.stock > 0).slice(0, 4),
-    [list]
-  )
-
   const newArrivals = useMemo(
     () => list.filter((p) => (p.flags ?? []).includes('New Arrival')).slice(0, 4),
     [list]
@@ -274,28 +269,6 @@ export default function Home() {
           </Link>
         </div>
       </section>
-
-      {/* Budget picks */}
-      {deals.length > 0 && (
-        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
-          <div className="flex items-end justify-between mb-5">
-            <div>
-              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Great value</div>
-              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
-                Under ₹1,499
-              </h2>
-            </div>
-            <Link to="/shop" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
-              See more <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {deals.map((p) => (
-              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* New arrivals */}
       {newArrivals.length > 0 && (
