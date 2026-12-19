@@ -490,18 +490,43 @@ export async function contactHandler(
     const body = validation.data
 
     if (neonConfigured()) {
-      await query(
-        `INSERT INTO public.inquiries (name, phone, email, message)
-         VALUES ($1, $2, $3, $4)`,
-        [body.name.trim(), body.phone.trim(), body.email || null, body.message.trim()]
-      )
+      const insert = () =>
+        query(
+          `INSERT INTO public.inquiries (name, phone, email, message)
+           VALUES ($1, $2, $3, $4)`,
+          [body.name.trim(), body.phone.trim(), body.email || null, body.message.trim()]
+        )
+      try {
+        await insert()
+      } catch (err) {
+        if (dbErrorCode(err) === '42P01') {
+          /* Table missing on an older database — create it lazily and retry once. */
+          await query(
+            `CREATE TABLE IF NOT EXISTS public.inquiries (
+               id uuid default gen_random_uuid() primary key,
+               name text not null,
+               phone text not null,
+               email text,
+               message text not null,
+               status text default 'new' check (status in ('new','replied','closed')),
+               created_at timestamptz default now()
+             )`
+          )
+          await insert()
+        } else {
+          console.error('[api/contact] failed to store inquiry:', err)
+          sendJson(res, 503, { error: 'Could not save your inquiry right now. Please try again shortly.' })
+          return
+        }
+      }
     }
 
     sendJson(res, 201, {
       ok: true,
       message: 'Inquiry received. Our Sendurai store team will reach out shortly.'
     })
-  } catch {
+  } catch (err) {
+    console.error('[api/contact] failed:', err)
     sendJson(res, 400, { error: 'Invalid contact payload' })
   }
 }

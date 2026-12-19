@@ -251,16 +251,18 @@ export const ContactSchema = z.object({
 
 export type Validated<T> = { ok: true; data: T } | { ok: false; errors: string[] }
 
+export function validateData<T>(schema: z.ZodSchema<T>, raw: unknown): Validated<T> {
+  const result = schema.safeParse(raw)
+  if (result.success) return { ok: true, data: result.data }
+  const errors = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`)
+  return { ok: false, errors }
+}
+
 export function validateBody<T>(
   req: ApiRequest,
   schema: z.ZodSchema<T>
 ): Promise<Validated<T>> {
-  return readJsonBody<Record<string, unknown>>(req).then((raw) => {
-    const result = schema.safeParse(raw)
-    if (result.success) return { ok: true, data: result.data }
-    const errors = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`)
-    return { ok: false, errors }
-  })
+  return readJsonBody<Record<string, unknown>>(req).then((raw) => validateData(schema, raw))
 }
 
 /* ---------------------------------------------------------------- Rate limiting (memory, per-IP) */

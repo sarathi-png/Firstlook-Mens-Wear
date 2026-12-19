@@ -7,7 +7,7 @@ import {
   signToken,
   verifyToken,
   getBearerToken,
-  validateBody,
+  validateData,
   RegisterSchema,
   AdminLoginSchema,
   RequestOtpSchema,
@@ -353,11 +353,11 @@ export default async function handler(
   }
 
   try {
-    const body = await readJsonBody<{ action?: string }>(req)
+    const body = await readJsonBody<Record<string, unknown>>(req)
 
     /* ---- Admin login (custom JWT) ---- */
     if (body.action === 'admin_login') {
-      const validation = await validateBody(req, AdminLoginSchema)
+      const validation = validateData(AdminLoginSchema, body)
       if (!validation.ok) {
         const err = validation as { ok: false; errors: string[] }
         sendJson(res, 400, { error: 'Validation failed', details: err.errors })
@@ -398,7 +398,7 @@ export default async function handler(
 
     /* ---- Customer register ---- */
     if (body.action === 'register') {
-      const validation = await validateBody(req, RegisterSchema)
+      const validation = validateData(RegisterSchema, body)
       if (!validation.ok) {
         const err = validation as { ok: false; errors: string[] }
         sendJson(res, 400, { error: 'Validation failed', details: err.errors })
@@ -455,7 +455,7 @@ export default async function handler(
 
     /* ---- Customer login ---- */
     if (body.action === 'login') {
-      const validation = await validateBody(req, RegisterSchema)
+      const validation = validateData(RegisterSchema, body)
       if (!validation.ok) {
         const err = validation as { ok: false; errors: string[] }
         sendJson(res, 400, { error: 'Validation failed', details: err.errors })
@@ -488,7 +488,7 @@ export default async function handler(
 
     /* ---- Password reset: request a 6-digit OTP via email or mobile ---- */
     if (body.action === 'request_otp') {
-      const validation = await validateBody(req, RequestOtpSchema)
+      const validation = validateData(RequestOtpSchema, body)
       if (!validation.ok) {
         const err = validation as { ok: false; errors: string[] }
         sendJson(res, 400, { error: err.errors[0] || 'Enter a valid email or mobile number', details: err.errors })
@@ -501,7 +501,7 @@ export default async function handler(
 
     /* ---- Password reset: verify OTP + set a new password ---- */
     if (body.action === 'reset_password') {
-      const validation = await validateBody(req, ResetPasswordSchema)
+      const validation = validateData(ResetPasswordSchema, body)
       if (!validation.ok) {
         const err = validation as { ok: false; errors: string[] }
         sendJson(res, 400, { error: err.errors[0] || 'Validation failed', details: err.errors })
