@@ -1,185 +1,336 @@
 /**
- * Home — First Look Menswear 3D showroom landing page.
+ * Home — modern marketplace-style storefront landing page.
  *
- * Implements the supplied `stitch_3d_textile_shop_landing_page` design:
- * a single-screen dark-luxury studio (#080808 / #C6A66B) with a floating
- * glass-pill header, Bebas Neue editorial headline, two pill CTAs and an
- * interactive mannequin layer. The header is wired to the real cart/auth
- * state; the global Navbar/Footer are hidden for this route in App.tsx so
- * the landing page stays a single immersive screen as designed.
+ * Inspired by current Indian marketplace patterns (Meesho / Flipkart / Amazon):
+ * a bold promo hero, circular category shortcuts, trust/USP strip, trending
+ * product grid with inline size selection and add-to-bag, plus deal banners.
  */
-import { Suspense, lazy, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
-import { Menu, ShoppingBag, User, X } from 'lucide-react'
-const ShowroomStage = lazy(() =>
-  import('@/components/ThreeShowroom').then((m) => ({ default: m.ShowroomStage }))
-)
-import { SeaWavesEffect } from '@/components/SeaWavesEffect'
-import { useAuth } from '@/contexts/AuthContext'
+import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  ArrowRight,
+  BadgeCheck,
+  Banknote,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Truck,
+  TrendingUp
+} from 'lucide-react'
+import { useProducts } from '@/hooks/useProducts'
 import { useCart } from '@/contexts/CartContext'
-import { useBrandLogo } from '@/hooks/useBrandLogo'
+import { useToast } from '@/contexts/ToastContext'
+import { ProductCard } from '@/components/ProductCard'
+import type { Product } from '@/lib/api'
 
-const NAV_ITEMS = [
-  { label: 'Home', href: '/' },
-  { label: 'Collections', href: '/collections' },
-  { label: 'Shop', href: '/shop' },
-  { label: 'Contact', href: '/contact' },
-] as const
+const CATEGORY_CARDS = [
+  {
+    name: 'Shirts',
+    image: 'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=400&auto=format&fit=crop&q=70'
+  },
+  {
+    name: 'T-Shirts',
+    image: 'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=400&auto=format&fit=crop&q=70'
+  },
+  {
+    name: 'Jeans & Trousers',
+    image: 'https://images.unsplash.com/photo-1473966968600-fa801b869a1a?w=400&auto=format&fit=crop&q=70'
+  },
+  {
+    name: 'Casual Wear',
+    image: 'https://images.unsplash.com/photo-1488161628813-04466f872be2?w=400&auto=format&fit=crop&q=70'
+  },
+  {
+    name: 'Leather Jackets',
+    image: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?w=400&auto=format&fit=crop&q=70'
+  }
+]
+
+const HERO_IMAGE =
+  'https://images.unsplash.com/photo-1617137968427-85924c800a22?w=1200&auto=format&fit=crop&q=80'
+
+const TRUST_ITEMS = [
+  { icon: Truck, title: 'Fast Dispatch', desc: 'Quick delivery across India' },
+  { icon: Banknote, title: 'Cash on Delivery', desc: 'Pay when your order arrives' },
+  { icon: RefreshCw, title: '7-Day Easy Returns', desc: 'Simple, no-stress returns' },
+  { icon: ShieldCheck, title: 'Quality Assured', desc: 'Handpicked fabrics & fits' }
+]
 
 export default function Home() {
-  const { cartCount } = useCart()
-  const { isAuthenticated } = useAuth()
-  const { pathname } = useLocation()
-  const brandLogo = useBrandLogo()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const { products, loading } = useProducts()
+  const { add } = useCart()
+  const { showToast } = useToast()
 
-  const accountHref = isAuthenticated ? '/account' : '/auth'
+  const list = useMemo(() => products ?? [], [products])
+
+  const featured = useMemo(() => {
+    const flagged = list.filter(
+      (p) => p.isFeatured || (p.flags ?? []).some((f) => /featured|trending|new/i.test(f))
+    )
+    const source = flagged.length ? flagged : list
+    return source.slice(0, 8)
+  }, [list])
+
+  const deals = useMemo(
+    () => list.filter((p) => p.price <= 1499 && p.stock > 0).slice(0, 4),
+    [list]
+  )
+
+  const newArrivals = useMemo(
+    () => list.filter((p) => (p.flags ?? []).includes('New Arrival')).slice(0, 4),
+    [list]
+  )
+
+  const handleAdd = (product: Product, size: string) => {
+    if (product.stock <= 0) return
+    add(product, size, 1)
+    showToast(`Added to bag (size ${size})`, product.name)
+  }
 
   return (
-    <div className="min-h-[100svh] overflow-x-hidden bg-[#080808] text-white selection:bg-[#C6A66B]/25 selection:text-white">
-      {/* Floating glass-pill navigation */}
-      <header className="animate-nav-enter pointer-events-none fixed inset-x-0 top-0 z-50 px-4 pt-4 md:px-12 md:pt-6">
-        <div className="hud-glass pointer-events-auto relative mx-auto flex max-w-[1400px] items-center justify-between gap-4 rounded-[9999px] border border-[#2A2A2E] px-4 py-2 md:gap-12 md:px-12 md:py-4">
-          <Link
-            to="/"
-            aria-label="First Look Menswear — home"
-            className="group flex items-center gap-3 rounded-[9999px] focus-visible:outline-2 focus-visible:outline-[#C6A66B]"
-          >
-            {brandLogo ? (
-              <img
-                src={brandLogo}
-                alt="First Look Menswear logo"
-                className="h-9 w-auto max-w-[120px] object-contain"
-              />
-            ) : (
-              <span className="font-display flex h-9 w-9 items-center justify-center rounded-[9999px] border border-[#C6A66B]/70 bg-[#121214]/80 text-[17px] text-[#C6A66B] transition-colors duration-200 group-hover:bg-[#C6A66B] group-hover:text-[#080808]">
-                FL
+    <div className="bg-[#F4F5F7]">
+      {/* Hero */}
+      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-5 md:pt-7">
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-rose-900 text-white">
+          <div className="absolute inset-0 opacity-25 bg-[radial-gradient(circle_at_80%_20%,#fb7185,transparent_55%)]" />
+          <div className="relative grid lg:grid-cols-[1.05fr_0.95fr] gap-8 items-center p-6 sm:p-10 lg:p-14">
+            <div>
+              <span className="inline-flex items-center gap-1.5 bg-white/10 border border-white/15 backdrop-blur px-3 py-1.5 rounded-full text-[11px] font-semibold tracking-wide uppercase">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" /> New Season · 2026 Collection
               </span>
-            )}
-            <span className="flex flex-col leading-none">
-              <span className="font-display text-[17px] tracking-[0.04em] text-white">FIRST LOOK.</span>
-              <span className="font-label text-label-micro uppercase text-[#A1A1A1]">MENSWEAR</span>
-            </span>
-          </Link>
-
-          <nav aria-label="Primary" className="hidden items-center gap-6 md:flex lg:gap-8 xl:gap-12">
-            {NAV_ITEMS.map((item) => {
-              const active = pathname === item.href
-              return (
+              <h1 className="mt-5 text-[34px] sm:text-[48px] lg:text-[58px] font-extrabold leading-[1.05] tracking-tight">
+                Men&apos;s fashion,
+                <br />
+                <span className="text-rose-300">made for every day.</span>
+              </h1>
+              <p className="mt-4 text-slate-300 text-sm sm:text-base leading-relaxed max-w-[480px]">
+                Shirts, tees, trousers and leather jackets — sharp fits at honest prices, delivered
+                to your doorstep with easy returns and COD.
+              </p>
+              <div className="flex flex-wrap gap-3 mt-7">
                 <Link
-                  key={item.href}
-                  to={item.href}
-                  aria-current={active ? 'page' : undefined}
-                  className={`text-[14px] font-medium transition-colors duration-200 hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B] ${active ? 'text-white' : 'text-[#A1A1A1]'}`}
+                  to="/shop"
+                  className="inline-flex items-center gap-2 bg-rose-500 hover:bg-rose-400 text-white px-6 py-3.5 rounded-full text-sm font-bold transition-colors shadow-lg shadow-rose-900/30"
                 >
-                  {item.label}
+                  Shop Now <ArrowRight className="w-4 h-4" />
                 </Link>
-              )
-            })}
-          </nav>
-
-          <div className="flex items-center gap-2 md:gap-4">
-            <Link
-              to={accountHref}
-              aria-label={isAuthenticated ? 'Account' : 'Sign in'}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-[9999px] border border-[#2A2A2E] bg-[#121214]/70 text-white transition-colors duration-200 hover:border-[#C6A66B] hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B]"
-            >
-              <User className="h-5 w-5" aria-hidden="true" />
-            </Link>
-            <Link
-              to="/cart"
-              aria-label={`Shopping bag, ${cartCount} item${cartCount === 1 ? '' : 's'}`}
-              className="relative inline-flex h-10 w-10 items-center justify-center rounded-[9999px] border border-[#2A2A2E] bg-[#121214]/70 text-white transition-colors duration-200 hover:border-[#C6A66B] hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B]"
-            >
-              <ShoppingBag className="h-5 w-5" aria-hidden="true" />
-              <span className="font-label text-label-micro absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-[9999px] bg-[#C6A66B] px-1 tabular-nums text-[#080808]">
-                {cartCount}
-              </span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((open) => !open)}
-              aria-expanded={mobileMenuOpen}
-              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-[9999px] border border-[#2A2A2E] bg-[#121214]/70 text-white transition-colors duration-200 hover:border-[#C6A66B] hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B] md:hidden"
-            >
-              {mobileMenuOpen ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
-            </button>
-          </div>
-
-          {mobileMenuOpen && (
-            <nav
-              aria-label="Mobile"
-              className="hud-glass absolute inset-x-0 top-full mt-3 rounded-[20px] border border-[#2A2A2E] p-2 md:hidden"
-            >
-              {NAV_ITEMS.map((item) => (
                 <Link
-                  key={item.href}
-                  to={item.href}
-                  onClick={() => setMobileMenuOpen(false)}
-                  aria-current={pathname === item.href ? 'page' : undefined}
-                  className={`block rounded-[12px] px-4 py-3 text-[14px] font-medium transition-colors hover:bg-white/5 hover:text-[#C6A66B] focus-visible:outline-2 focus-visible:outline-[#C6A66B] ${pathname === item.href ? 'text-white' : 'text-[#A1A1A1]'}`}
+                  to="/collections"
+                  className="inline-flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white px-6 py-3.5 rounded-full text-sm font-semibold backdrop-blur transition-colors"
                 >
-                  {item.label}
+                  Explore Collections
                 </Link>
-              ))}
-            </nav>
-          )}
-        </div>
-      </header>
-
-      {/* Single-screen 3D showroom stage */}
-      <section
-        id="firstlook-3d-stage"
-        aria-label="First Look 3D menswear showroom"
-        className="relative flex min-h-[100svh] w-full items-center overflow-hidden bg-[#080808]"
-      >
-        <Suspense fallback={<div className="absolute inset-0 bg-[#080808]" aria-hidden="true" />}>
-          <ShowroomStage />
-        </Suspense>
-
-        {/* Sea waves mouse-tracking ripple effect */}
-        <SeaWavesEffect />
-
-        <div className="pointer-events-none relative z-30 mx-auto w-full max-w-[1400px] px-4 pb-24 pt-32 md:px-12 md:pb-28">
-          <div className="animate-hero-enter pointer-events-auto flex max-w-[600px] flex-col items-start gap-4 md:gap-6">
-            <p className="font-label text-label-hud uppercase text-[#C6A66B]">
-              First Look / Contemporary Menswear
-            </p>
-
-            <h1 className="font-display text-balance text-[32px] uppercase leading-[34px] tracking-[0.02em] text-white sm:text-[44px] sm:leading-[48px] lg:text-[88px] lg:leading-[84px]">
-              <span className="block">Own your</span>
-              <span className="block text-[#C6A66B]">first impression.</span>
-            </h1>
-
-            <p className="font-body max-w-[420px] text-pretty text-[15px] leading-6 text-[#A1A1A1] md:text-[17px] md:leading-[27px] lg:max-w-md">
-              Contemporary menswear. Distinctive style. A sharper expression of who you are.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-2 md:gap-4">
-              <Link
-                to="/shop"
-                className="font-label text-label-hud inline-flex items-center justify-center rounded-[9999px] bg-[#C6A66B] px-7 py-3.5 uppercase text-[#080808] transition-all duration-200 hover:scale-[1.02] hover:bg-[#E4C284] focus-visible:outline-2 focus-visible:outline-[#C6A66B] focus-visible:outline-offset-2 active:scale-[0.98]"
-              >
-                Shop now
-              </Link>
-              <Link
-                to="/collections"
-                className="font-label text-label-hud inline-flex items-center justify-center rounded-[9999px] border-2 border-[#C6A66B]/50 bg-[#121214]/60 px-8 py-3.5 uppercase text-white backdrop-blur-md shadow-[0_0_20px_rgba(198,166,107,0.15)] transition-all duration-200 hover:border-[#C6A66B] hover:bg-[#121214]/80 hover:text-[#C6A66B] hover:shadow-[0_0_30px_rgba(198,166,107,0.35)] focus-visible:outline-2 focus-visible:outline-[#C6A66B] focus-visible:outline-offset-2 active:scale-[0.98]"
-              >
-                Explore collection
-              </Link>
+              </div>
+              <div className="flex flex-wrap gap-x-6 gap-y-2 mt-7 text-[12px] text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <BadgeCheck className="w-4 h-4 text-emerald-400" /> Flat ₹99 delivery
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <BadgeCheck className="w-4 h-4 text-emerald-400" /> 7-day returns
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <BadgeCheck className="w-4 h-4 text-emerald-400" /> Cash on Delivery
+                </span>
+              </div>
+            </div>
+            <div className="relative hidden sm:block">
+              <div className="relative rounded-2xl overflow-hidden border border-white/15 shadow-2xl aspect-[4/3] max-w-[520px] ml-auto">
+                <img
+                  src={list.find((p) => p.image)?.image || HERO_IMAGE}
+                  alt="First Look Menswear featured style"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
+                <div className="absolute left-4 bottom-4 bg-white/95 text-slate-900 rounded-xl px-4 py-3 shadow-lg">
+                  <div className="text-[10px] tracking-[0.12em] text-rose-600 font-bold uppercase">Starting at</div>
+                  <div className="text-xl font-extrabold">₹{list.length ? Math.min(...list.map((p) => p.price)).toLocaleString('en-IN') : '999'}</div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+      </section>
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center md:bottom-6" aria-hidden="true">
-          <div className="hud-glass flex items-center gap-2 rounded-[9999px] border border-[#2A2A2E] px-6 py-2 md:px-12">
-            <span className="font-display text-[16px] leading-none text-[#C6A66B]">360</span>
-            <span className="font-label text-label-micro uppercase text-[#A1A1A1]">Drag to rotate garment</span>
+      {/* Category shortcuts */}
+      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-10">
+        <div className="flex items-end justify-between mb-5">
+          <div>
+            <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Shop by category</div>
+            <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
+              Find your fit
+            </h2>
           </div>
+          <Link to="/shop" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+            View all <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 sm:gap-5">
+          {CATEGORY_CARDS.map((cat) => (
+            <Link
+              key={cat.name}
+              to={`/shop?category=${encodeURIComponent(cat.name)}`}
+              className="group flex flex-col items-center text-center"
+            >
+              <div className="w-20 h-20 sm:w-28 sm:h-28 rounded-full p-[3px] bg-gradient-to-tr from-rose-500 via-pink-400 to-amber-300 group-hover:scale-105 transition-transform">
+                <div className="w-full h-full rounded-full overflow-hidden border-2 border-white bg-slate-100">
+                  <img src={cat.image} alt={cat.name} className="w-full h-full object-cover" loading="lazy" />
+                </div>
+              </div>
+              <span className="mt-2.5 text-[12px] sm:text-[13px] font-semibold text-slate-700 group-hover:text-rose-600 leading-tight">
+                {cat.name}
+              </span>
+            </Link>
+          ))}
         </div>
       </section>
+
+      {/* Trust strip */}
+      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-10">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {TRUST_ITEMS.map((item) => {
+            const Icon = item.icon
+            return (
+              <div key={item.title} className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                  <Icon className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-[13px] font-bold text-slate-900">{item.title}</div>
+                  <div className="text-[11px] text-slate-500">{item.desc}</div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Featured products */}
+      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
+        <div className="flex items-end justify-between mb-5">
+          <div>
+            <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Handpicked for you</div>
+            <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
+              Trending right now
+            </h2>
+          </div>
+          <Link to="/shop" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+            Shop all <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+        {loading ? (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden animate-pulse">
+                <div className="aspect-[4/5] bg-slate-200" />
+                <div className="p-4 space-y-2">
+                  <div className="h-3 w-1/3 bg-slate-200 rounded" />
+                  <div className="h-4 w-3/4 bg-slate-200 rounded" />
+                  <div className="h-5 w-1/2 bg-slate-200 rounded" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : featured.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
+            New styles are dropping soon. Check back shortly!
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
+            {featured.map((p) => (
+              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Promo banners */}
+      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
+        <div className="grid md:grid-cols-3 gap-4">
+          <Link
+            to="/shop?flag=New%20Arrival"
+            className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white p-6 min-h-[170px] flex flex-col justify-between group"
+          >
+            <Sparkles className="w-6 h-6 text-indigo-200" />
+            <div>
+              <div className="text-[11px] tracking-[0.15em] font-bold uppercase text-indigo-200">Fresh drops</div>
+              <div className="text-xl font-extrabold mt-1">New Arrivals</div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold mt-2 group-hover:gap-2 transition-all">
+                Explore <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </div>
+          </Link>
+          <Link
+            to="/shop?flag=Trending"
+            className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-6 min-h-[170px] flex flex-col justify-between group"
+          >
+            <TrendingUp className="w-6 h-6 text-amber-100" />
+            <div>
+              <div className="text-[11px] tracking-[0.15em] font-bold uppercase text-amber-100">Most loved</div>
+              <div className="text-xl font-extrabold mt-1">Trending Styles</div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold mt-2 group-hover:gap-2 transition-all">
+                Shop now <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </div>
+          </Link>
+          <Link
+            to="/shop?category=Leather%20Jackets"
+            className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-800 to-slate-950 text-white p-6 min-h-[170px] flex flex-col justify-between group"
+          >
+            <BadgeCheck className="w-6 h-6 text-rose-300" />
+            <div>
+              <div className="text-[11px] tracking-[0.15em] font-bold uppercase text-rose-300">Statement layer</div>
+              <div className="text-xl font-extrabold mt-1">Leather Jackets</div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold mt-2 group-hover:gap-2 transition-all">
+                Discover <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </div>
+          </Link>
+        </div>
+      </section>
+
+      {/* Budget picks */}
+      {deals.length > 0 && (
+        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
+          <div className="flex items-end justify-between mb-5">
+            <div>
+              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Great value</div>
+              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
+                Under ₹1,499
+              </h2>
+            </div>
+            <Link to="/shop" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+              See more <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
+            {deals.map((p) => (
+              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* New arrivals */}
+      {newArrivals.length > 0 && (
+        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
+          <div className="flex items-end justify-between mb-5">
+            <div>
+              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Just landed</div>
+              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
+                New arrivals
+              </h2>
+            </div>
+            <Link to="/shop?flag=New%20Arrival" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+              View all <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
+            {newArrivals.map((p) => (
+              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

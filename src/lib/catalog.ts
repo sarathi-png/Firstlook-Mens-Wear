@@ -27,19 +27,84 @@ export function mergeCategoryOptions(dynamic: Array<{ name: string; is_active?: 
   return out
 }
 
-/** Generates a readable, unique-enough coupon code such as FL-K7M2QX. */
-export function generateCouponCode(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-  let body = ''
+function randomCodeChars(length: number, alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'): string {
+  let out = ''
   const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
   if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(6)
+    const bytes = new Uint8Array(length)
     cryptoObj.getRandomValues(bytes)
-    for (const byte of bytes) body += alphabet[byte % alphabet.length]
+    for (const byte of bytes) out += alphabet[byte % alphabet.length]
   } else {
-    for (let i = 0; i < 6; i++) body += alphabet[Math.floor(Math.random() * alphabet.length)]
+    for (let i = 0; i < length; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)]
   }
-  return `FL-${body}`
+  return out
+}
+
+/** Generates a readable, unique-enough coupon code such as FL-K7M2QX. */
+export function generateCouponCode(): string {
+  return `FL-${randomCodeChars(6)}`
+}
+
+/** Normalises a manually entered coupon code (uppercase, URL/typing friendly). */
+export function normalizeCouponCode(value: string): string {
+  return value
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30)
+}
+
+/**
+ * Builds a human-readable coupon code from an offer name, e.g.
+ * "Monsoon Sale" + 10% → MONSOONSALE10, "Flat ₹200" → FLAT200.
+ * Falls back to a random code when the name has no letters/digits.
+ */
+export function generateCouponCodeFromName(
+  name: string,
+  type: 'percentage' | 'fixed' = 'percentage',
+  value?: number
+): string {
+  const base = name
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 14)
+  if (!base) return generateCouponCode()
+  const n = value != null && Number.isFinite(value) && value > 0 ? Math.round(value) : null
+  const suffix = n != null ? String(n) : ''
+  const code = `${base}${suffix}`.slice(0, 30)
+  return type === 'fixed' && !suffix ? `${base}OFF` : code
+}
+
+/**
+ * Generates a category-aware product code (SKU) for new products,
+ * e.g. Shirts → FL-SH-8K2M, Leather Jackets → FL-LJ-7Q9X.
+ */
+export function generateProductSku(category = '', seed?: number): string {
+  const words = (category || '')
+    .replace(/&/g, ' ')
+    .replace(/[^a-zA-Z0-9 ]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  let prefix: string
+  if (words.length > 1) {
+    prefix = words
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 3)
+  } else {
+    prefix = (words[0] || 'FL').slice(0, 2).toUpperCase()
+  }
+  if (!prefix) prefix = 'FL'
+  const stamp = Math.floor(seed ?? Date.now())
+    .toString(36)
+    .slice(-3)
+    .toUpperCase()
+  const body = randomCodeChars(2) + stamp
+  return `FL-${prefix}-${body}`
 }
 
 export interface ProductFilterOptions {

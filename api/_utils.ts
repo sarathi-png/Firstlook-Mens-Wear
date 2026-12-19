@@ -142,6 +142,18 @@ export const RegisterSchema = z.object({
   phone: z.string().optional()
 })
 
+export const RequestOtpSchema = z.object({
+  action: z.literal('request_otp'),
+  identifier: z.string().trim().min(3).max(120)
+})
+
+export const ResetPasswordSchema = z.object({
+  action: z.literal('reset_password'),
+  identifier: z.string().trim().min(3).max(120),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP'),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters').max(200)
+})
+
 export const OrderItemSchema = z.object({
   productId: z.string().min(1),
   name: z.string().min(1),
@@ -184,9 +196,11 @@ const ImageRefSchema = z
   )
 
 export const ProductSchema = z.object({
-  sku: z.string().min(1).max(80),
+  /* Optional: the API auto-generates a category-aware SKU for new products. */
+  sku: z.string().trim().max(80).optional(),
   name: z.string().min(1).max(200),
-  slug: z.string().min(1).max(220),
+  /* Optional: the API builds a slug from name + SKU when omitted. */
+  slug: z.string().trim().max(220).optional(),
   description: z.string().max(5000).optional(),
   category: z.string().max(100).optional(),
   categoryId: z.string().uuid().nullable().optional(),

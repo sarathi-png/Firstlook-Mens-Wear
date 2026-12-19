@@ -96,7 +96,12 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 /** Maps an RGB sample to a human-friendly garment colour name. */
 export function colorNameFromRgb(r: number, g: number, b: number): string {
   const [h, s, l] = rgbToHsl(r, g, b)
-  if (l < 0.1) return 'Black'
+  const max = Math.max(r, g, b) / 255
+  const min = Math.min(r, g, b) / 255
+  const chroma = max - min
+  // Only true neutrals (no meaningful hue/chroma) should read as black.
+  // Dark saturated colours like ink blue / navy / bottle green are NOT black.
+  if (l < 0.06 || (l < 0.13 && chroma < 0.035)) return 'Black'
   if (l > 0.93 && s < 0.12) return 'White'
   if (s < 0.1) {
     if (l < 0.3) return 'Charcoal'
@@ -129,9 +134,11 @@ export function colorNameFromRgb(r: number, g: number, b: number): string {
     if (h >= 152) return 'Teal'
     return 'Green'
   }
-  if (h < 200) return l < 0.35 ? 'Teal' : 'Teal Blue'
-  if (h < 250) {
-    if (l < 0.26) return 'Navy'
+  if (h < 200) return l < 0.38 ? 'Teal' : 'Teal Blue'
+  if (h < 255) {
+    // Deep saturated blues (ink blue, navy, midnight blue)
+    if (l < 0.17 && s >= 0.35) return 'Ink Blue'
+    if (l < 0.3) return 'Navy'
     if (l > 0.72) return 'Sky Blue'
     if (s < 0.35 && l < 0.5) return 'Slate Blue'
     return 'Blue'
@@ -162,25 +169,37 @@ export async function detectImageColor(src: string): Promise<DetectedColor> {
 
   type Bucket = { count: number; r: number; g: number; b: number; weight: number }
   const buckets = new Map<number, Bucket>()
-  for (let i = 0; i < data.length; i += 4) {
-    const a = data[i + 3]
-    if (a < 128) continue
-    const r = data[i]
-    const g = data[i + 1]
-    const b = data[i + 2]
-    const [, s, l] = rgbToHsl(r, g, b)
-    // Skip studio backdrop / pure black / pure white pixels
-    if (l > 0.9 && s < 0.12) continue
-    if (l < 0.07) continue
-    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
-    const cur = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0, weight: 0 }
-    const weight = 1 + s * 2
-    cur.count += 1
-    cur.weight += weight
-    cur.r += r * weight
-    cur.g += g * weight
-    cur.b += b * weight
-    buckets.set(key, cur)
+  const margin = 4 // ignore the outer border where studio backdrops usually sit
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4
+      const a = data[i + 3]
+      if (a < 128) continue
+      const r = data[i]
+      const g = data[i + 1]
+      const b = data[i + 2]
+      const [, s, l] = rgbToHsl(r, g, b)
+      // Skip studio backdrops: plain white, off-white and very pale grey.
+      if (l > 0.88 && s < 0.16) continue
+      if (l < 0.05) continue
+      // Faint low-saturation shadows at the image edges are backdrop noise.
+      const border = x < margin || y < margin || x >= size - margin || y >= size - margin
+      if (border && l < 0.2 && s < 0.2) continue
+      // Slight centre bias: product shots are centred, background is not.
+      const dx = (x - size / 2) / (size / 2)
+      const dy = (y - size / 2) / (size / 2)
+      const centre = Math.max(0.35, 1 - 0.35 * Math.sqrt(dx * dx + dy * dy))
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+      const cur = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0, weight: 0 }
+      // Saturated pixels carry the garment hue; dark low-chroma pixels are shadows.
+      const weight = (0.6 + s * 2.2 + (1 - l) * 0.25) * centre
+      cur.count += 1
+      cur.weight += weight
+      cur.r += r * weight
+      cur.g += g * weight
+      cur.b += b * weight
+      buckets.set(key, cur)
+    }
   }
 
   let best: Bucket | null = null

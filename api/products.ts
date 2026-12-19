@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http'
+import crypto from 'node:crypto'
 import {
   sendJson,
   validateBody,
@@ -105,6 +106,37 @@ function mapProductRow(row: DbRow): Record<string, unknown> {
     sizeStock: mapSizeStock(row.product_variants),
     product_variants: Array.isArray(row.product_variants) ? row.product_variants : []
   }
+}
+
+/** Category-aware SKU for new products: Shirts → FL-SH-8K2M, Leather Jackets → FL-LJ-7Q9X. */
+function generateProductSku(category?: string): string {
+  const words = (category || '')
+    .replace(/&/g, ' ')
+    .replace(/[^a-zA-Z0-9 ]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  const prefix =
+    words.length > 1
+      ? words.map((w) => w[0]).join('').toUpperCase().slice(0, 3)
+      : (words[0] || 'FL').slice(0, 2).toUpperCase()
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let body = ''
+  for (let i = 0; i < 4; i++) body += alphabet[crypto.randomInt(0, alphabet.length)]
+  return `FL-${prefix || 'FL'}-${body}`
+}
+
+function slugifyServer(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+function buildProductSlugServer(name: string, sku: string): string {
+  const base = slugifyServer(name) || 'product'
+  const suffix = slugifyServer(sku)
+  return suffix ? `${base}-${suffix}` : base
 }
 
 async function resolveCategoryId(body: {
@@ -332,35 +364,57 @@ export default async function productsHandler(
         sendJson(res, 400, { error: 'Original price must be greater than or equal to selling price' })
         return
       }
-      const dbRes = await query(
-        `INSERT INTO public.products
-           (sku, name, slug, description, category_id, color, base_price, original_price,
-            stock, flags, sizes, image_url, images, model_3d_url, is_active, is_featured,
-            is_new_arrival, is_trending)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-         RETURNING *`,
-        [
-          body.sku.trim(),
-          body.name.trim(),
-          body.slug.trim(),
-          body.description || null,
-          categoryId,
-          body.color || null,
-          body.basePrice,
-          body.originalPrice ?? null,
-          body.stock,
-          body.flags || [],
-          body.sizes,
-          body.imageUrl || null,
-          body.images,
-          body.model3dUrl || null,
-          body.isActive,
-          body.isFeatured,
-          body.isNewArrival,
-          body.isTrending
-        ]
-      )
-      const inserted = dbRes.rows[0] as DbRow
+
+      const autoSku = !body.sku?.trim()
+      let sku = body.sku?.trim() || generateProductSku(body.category)
+      let slug = body.slug?.trim() || buildProductSlugServer(body.name, sku)
+      let inserted: DbRow | undefined
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          const dbRes = await query(
+            `INSERT INTO public.products
+               (sku, name, slug, description, category_id, color, base_price, original_price,
+                stock, flags, sizes, image_url, images, model_3d_url, is_active, is_featured,
+                is_new_arrival, is_trending)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+             RETURNING *`,
+            [
+              sku,
+              body.name.trim(),
+              slug,
+              body.description || null,
+              categoryId,
+              body.color || null,
+              body.basePrice,
+              body.originalPrice ?? null,
+              body.stock,
+              body.flags || [],
+              body.sizes,
+              body.imageUrl || null,
+              body.images,
+              body.model3dUrl || null,
+              body.isActive,
+              body.isFeatured,
+              body.isNewArrival,
+              body.isTrending
+            ]
+          )
+          inserted = dbRes.rows[0] as DbRow
+          break
+        } catch (err) {
+          const e = err as { code?: string; constraint?: string }
+          const isDuplicate = e.code === '23505'
+          const autoRetry =
+            autoSku && isDuplicate && attempt < 5 && !e.constraint?.includes('slug')
+          if (!autoRetry) throw err
+          sku = generateProductSku(body.category)
+          slug = body.slug?.trim() || buildProductSlugServer(body.name, sku)
+        }
+      }
+      if (!inserted) {
+        sendJson(res, 500, { error: 'Could not generate a unique product code. Please try again.' })
+        return
+      }
       if (body.sizeStock !== undefined && inserted?.id) {
         await saveSizeStock(String(inserted.id), body.sizeStock)
       }

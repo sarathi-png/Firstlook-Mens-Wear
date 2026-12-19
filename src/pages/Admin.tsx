@@ -14,6 +14,7 @@ import {
   deleteProduct,
   fetchCategories,
   fetchCoupons,
+  fetchCustomers,
   fetchAnalyticsStats,
   fetchOrders,
   fetchProducts,
@@ -22,6 +23,7 @@ import {
   updateProduct,
   type CategoryRecord,
   type CouponRecord,
+  type CustomerRecord,
   type OrderRecord,
   type Product,
   type AnalyticsStats
@@ -30,9 +32,12 @@ import {
   CATEGORY_OPTIONS,
   buildProductSlug,
   generateCouponCode,
+  generateCouponCodeFromName,
+  generateProductSku,
   getProductCategories,
   mergeCategoryOptions,
-  normalizeCategory
+  normalizeCategory,
+  normalizeCouponCode
 } from '@/lib/catalog'
 import { detectImageColor, fileToOptimizedImage } from '@/lib/imageUpload'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
@@ -59,7 +64,8 @@ import {
   Edit,
   X,
   RefreshCw,
-  Palette
+  Palette,
+  Sparkles
 } from 'lucide-react'
 
 type AdminView =
@@ -569,11 +575,12 @@ function AdminAddProduct({
   onBack: () => void
   onSaved: () => void
 }) {
+  const defaultCategory =
+    editing?.category && editing.category !== 'Uncategorised' ? editing.category : 'Casual Wear'
   const [form, setForm] = useState(() => ({
     name: editing?.name || '',
-    sku: editing?.sku || '',
-    category:
-      editing?.category && editing.category !== 'Uncategorised' ? editing.category : 'Casual Wear',
+    sku: editing?.sku || generateProductSku(defaultCategory),
+    category: defaultCategory,
     description: editing?.description || '',
     color: editing?.color || '',
     price: editing?.price != null ? String(editing.price) : '',
@@ -585,6 +592,7 @@ function AdminAddProduct({
   }))
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [skuAuto, setSkuAuto] = useState(!editing)
   const [saveStatus, setSaveStatus] = useState<{ ok: boolean; msg: string } | null>(null)
   const [sizeStock, setSizeStock] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
@@ -693,10 +701,17 @@ function AdminAddProduct({
     }
   }
 
+  const regenerateSku = (category = form.category) => {
+    const next = generateProductSku(category)
+    setSkuAuto(true)
+    setForm((prev) => ({ ...prev, sku: next }))
+    return next
+  }
+
   const handleSave = async () => {
     setSaveStatus(null)
     const name = form.name.trim()
-    const sku = form.sku.trim()
+    const sku = form.sku.trim() || generateProductSku(form.category)
     const price = Number(form.price)
     const sizeStockMap: Record<string, number> = Object.fromEntries(selectedSizeStock)
     const stock = hasSizeStock
@@ -706,10 +721,6 @@ function AdminAddProduct({
 
     if (!name) {
       setSaveStatus({ ok: false, msg: 'Product name is required' })
-      return
-    }
-    if (!sku) {
-      setSaveStatus({ ok: false, msg: 'SKU is required' })
       return
     }
     if (form.price.trim() === '' || Number.isNaN(price) || price < 0) {
@@ -823,16 +834,31 @@ function AdminAddProduct({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="product-sku" className="text-[11px] text-[#A1A1A1]">
-                    SKU
+                  <label htmlFor="product-sku" className="text-[11px] text-[#A1A1A1] flex items-center justify-between gap-2">
+                    <span>SKU / Product Code</span>
+                    <span className="text-[10px] text-[#C6A66B]">{skuAuto ? (editing ? 'saved' : 'auto-generated') : 'manual'}</span>
                   </label>
-                  <input
-                    id="product-sku"
-                    value={form.sku}
-                    onChange={(e) => updateField('sku', e.target.value)}
-                    placeholder="FL-OS-014"
-                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      id="product-sku"
+                      value={form.sku}
+                      onChange={(e) => {
+                        setSkuAuto(false)
+                        updateField('sku', e.target.value.toUpperCase())
+                      }}
+                      placeholder="FL-OS-014"
+                      className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B] font-mono tracking-wide"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => regenerateSku()}
+                      title="Generate a new product code"
+                      aria-label="Generate a new product code"
+                      className="px-3 border border-[#292929] text-[#A1A1A1] hover:text-white hover:border-[#C6A66B] transition-colors shrink-0"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="product-category" className="text-[11px] text-[#A1A1A1]">
@@ -841,7 +867,14 @@ function AdminAddProduct({
                   <select
                     id="product-category"
                     value={form.category}
-                    onChange={(e) => updateField('category', e.target.value)}
+                    onChange={(e) => {
+                      const nextCategory = e.target.value
+                      setForm((prev) => ({
+                        ...prev,
+                        category: nextCategory,
+                        sku: skuAuto ? generateProductSku(nextCategory) : prev.sku
+                      }))
+                    }}
                     className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
                   >
                     {categoryOptions.map((c) => (
@@ -1319,12 +1352,14 @@ function AdminOrders() {
         ))}
       </div>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[760px]">
+        <table className="w-full text-xs min-w-[920px]">
           <thead className="bg-[#141414] text-[#A1A1A1]">
             <tr>
               <th className="text-left p-3">Order ID</th>
               <th className="text-left">Customer</th>
               <th className="text-left">Payment</th>
+              <th className="text-left">Subtotal</th>
+              <th className="text-left">Delivery</th>
               <th className="text-left">Total</th>
               <th className="text-left">Status</th>
               <th className="text-left">Placed</th>
@@ -1334,13 +1369,13 @@ function AdminOrders() {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                <td colSpan={9} className="p-8 text-center text-[#A1A1A1]">
                   Loading orders…
                 </td>
               </tr>
             ) : visible.length === 0 ? (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
+                <td colSpan={9} className="p-8 text-center text-[#A1A1A1]">
                   No orders found.
                 </td>
               </tr>
@@ -1353,6 +1388,8 @@ function AdminOrders() {
                     {o.paymentMethod}
                     {o.paymentStatus ? ` · ${o.paymentStatus}` : ''}
                   </td>
+                  <td>{formatINR(o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0) + (o.discount || 0)))}</td>
+                  <td className="text-[#C6A66B] font-medium">{formatINR(o.delivery ?? 0)}</td>
                   <td>{formatINR(o.total)}</td>
                   <td>
                     <span className={`px-2 py-1 text-[10px] rounded capitalize ${statusClass(o.status)}`}>
@@ -1486,6 +1523,7 @@ function AdminOrderDetail({ order, onBack }: { order: OrderRecord; onBack: () =>
 
 function AdminCustomers() {
   const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [registered, setRegistered] = useState<CustomerRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -1493,8 +1531,13 @@ function AdminCustomers() {
     let mounted = true
     ;(async () => {
       try {
-        const data = await fetchOrders({ limit: 100 })
-        if (mounted) setOrders(data.orders)
+        const [ordersResult, customersResult] = await Promise.all([
+          fetchOrders({ limit: 100 }),
+          fetchCustomers().catch(() => ({ customers: [] as CustomerRecord[], storage: 'memory' }))
+        ])
+        if (!mounted) return
+        setOrders(ordersResult.orders)
+        setRegistered(customersResult.customers)
       } catch (err) {
         if (mounted) setError(err instanceof Error ? err.message : 'Failed to load customers')
       } finally {
@@ -1509,46 +1552,97 @@ function AdminCustomers() {
   const customers = useMemo(() => {
     const map = new Map<
       string,
-      { name: string; contact: string; email: string; city: string; orders: number; total: number; last: string }
+      {
+        name: string
+        contact: string
+        email: string
+        city: string
+        orders: number
+        total: number
+        last: string
+        registered: boolean
+      }
+    >()
+
+    // Aggregate orders per customer key first so registered accounts and guest
+    // orders never double-count when both sources contain the same person.
+    const orderAgg = new Map<
+      string,
+      { count: number; total: number; last: string; city: string; name: string; phone: string }
     >()
     for (const order of orders) {
       const key = (order.email || order.phone || order.customerName || '').toLowerCase()
       if (!key) continue
-      const existing = map.get(key)
-      if (existing) {
-        existing.orders += 1
-        existing.total += order.total || 0
-        if (new Date(order.createdAt).getTime() > new Date(existing.last).getTime()) {
-          existing.last = order.createdAt
-        }
+      const prev = orderAgg.get(key)
+      if (prev) {
+        prev.count += 1
+        prev.total += order.total || 0
+        if (order.city && prev.city === '—') prev.city = order.city
+        if (new Date(order.createdAt).getTime() > new Date(prev.last).getTime()) prev.last = order.createdAt
       } else {
-        map.set(key, {
-          name: order.customerName || '—',
-          contact: order.phone || '—',
-          email: order.email || '—',
-          city: order.city || '—',
-          orders: 1,
+        orderAgg.set(key, {
+          count: 1,
           total: order.total || 0,
-          last: order.createdAt
+          last: order.createdAt,
+          city: order.city || '—',
+          name: order.customerName || '—',
+          phone: order.phone || '—'
         })
       }
+    }
+
+    // 1. Registered accounts from public.profiles (synced with Admin Customers)
+    for (const c of registered) {
+      const key = (c.email || c.id || '').toLowerCase()
+      if (!key) continue
+      const agg = orderAgg.get(key)
+      map.set(key, {
+        name: c.fullName || agg?.name || '—',
+        contact: c.phone || agg?.phone || '—',
+        email: c.email || '—',
+        city: agg?.city || '—',
+        orders: Math.max(c.orders || 0, agg?.count || 0),
+        total: Math.max(c.totalSpent || 0, agg?.total || 0),
+        last:
+          agg && new Date(agg.last).getTime() > new Date(c.lastOrderAt || c.createdAt).getTime()
+            ? agg.last
+            : c.lastOrderAt || c.createdAt,
+        registered: true
+      })
+    }
+
+    // 2. Guest buyers (orders without a registered account)
+    for (const [key, agg] of orderAgg) {
+      if (map.has(key)) continue
+      map.set(key, {
+        name: agg.name,
+        contact: agg.phone,
+        email: orders.find((o) => (o.email || '').toLowerCase() === key)?.email || '—',
+        city: agg.city,
+        orders: agg.count,
+        total: agg.total,
+        last: agg.last,
+        registered: false
+      })
     }
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.last).getTime() - new Date(a.last).getTime()
     )
-  }, [orders])
+  }, [orders, registered])
 
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">CUSTOMER MANAGEMENT</h1>
-      <p className="text-xs text-[#A1A1A1]">Customers derived from live store orders</p>
+      <p className="text-xs text-[#A1A1A1]">
+        Registered accounts ({registered.length}) and live store orders ({orders.length})
+      </p>
       {error && (
         <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
           {error}
         </div>
       )}
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[760px]">
+        <table className="w-full text-xs min-w-[820px]">
           <thead className="bg-[#141414] text-[#A1A1A1]">
             <tr>
               <th className="text-left p-3">Customer</th>
@@ -1557,7 +1651,7 @@ function AdminCustomers() {
               <th className="text-left">City</th>
               <th className="text-left">Orders</th>
               <th className="text-left">Total Purchases</th>
-              <th className="text-left">Last Order</th>
+              <th className="text-left">Last Activity</th>
             </tr>
           </thead>
           <tbody>
@@ -1570,13 +1664,24 @@ function AdminCustomers() {
             ) : customers.length === 0 ? (
               <tr>
                 <td colSpan={7} className="p-8 text-center text-[#A1A1A1]">
-                  No customer orders yet.
+                  No registered customers or orders yet.
                 </td>
               </tr>
             ) : (
               customers.map((c) => (
                 <tr key={`${c.contact}-${c.email}`} className="border-t border-[#1C1C1C]">
-                  <td className="p-3">{c.name}</td>
+                  <td className="p-3">
+                    <span className="font-medium text-white">{c.name}</span>
+                    {c.registered ? (
+                      <span className="ml-2 text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                        Registered
+                      </span>
+                    ) : (
+                      <span className="ml-2 text-[9px] px-1.5 py-0.5 rounded bg-white/5 border border-[#292929] text-[#A1A1A1]">
+                        Guest order
+                      </span>
+                    )}
+                  </td>
                   <td>{c.contact}</td>
                   <td>{c.email}</td>
                   <td>{c.city}</td>
@@ -1973,6 +2078,7 @@ function AdminCategories() {
 /* ---------------------------------------------------------------- Offers / Coupons */
 
 type CouponFormState = {
+  name: string
   code: string
   type: 'percentage' | 'fixed'
   value: string
@@ -1982,7 +2088,7 @@ type CouponFormState = {
 }
 
 function newCouponForm(code = ''): CouponFormState {
-  return { code, type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }
+  return { name: '', code, type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }
 }
 
 function AdminOffers() {
@@ -1994,12 +2100,35 @@ function AdminOffers() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState<CouponFormState>(() => newCouponForm())
+  /* When true, the code follows the offer name + value automatically. */
+  const [codeAuto, setCodeAuto] = useState(true)
+
+  const codeFromForm = (state: CouponFormState): string => {
+    const valueNum = Number(state.value)
+    return generateCouponCodeFromName(
+      state.name,
+      state.type,
+      Number.isFinite(valueNum) && valueNum > 0 ? valueNum : undefined
+    )
+  }
+
+  const updateForm = (patch: Partial<CouponFormState>, opts?: { regenerate?: boolean }) => {
+    setForm((prev) => {
+      const next = { ...prev, ...patch }
+      const shouldRegenerate = opts?.regenerate ?? codeAuto
+      if (shouldRegenerate && !editingId && next.name.trim()) {
+        return { ...next, code: codeFromForm(next) }
+      }
+      return next
+    })
+  }
 
   const openCreateForm = () => {
     setEditingId(null)
     setError(null)
     setSaved(null)
     setForm(newCouponForm(generateCouponCode()))
+    setCodeAuto(true)
     setShowForm(true)
   }
 
@@ -2007,6 +2136,7 @@ function AdminOffers() {
     setShowForm(false)
     setEditingId(null)
     setForm(newCouponForm())
+    setCodeAuto(true)
     setError(null)
   }
 
@@ -2031,8 +2161,14 @@ function AdminOffers() {
     e.preventDefault()
     setError(null)
     setSaved(null)
-    const code = (form.code.trim() || generateCouponCode()).toUpperCase()
     const value = Number(form.value)
+    const code =
+      normalizeCouponCode(form.code) ||
+      (form.name.trim() ? generateCouponCodeFromName(form.name, form.type, value) : generateCouponCode())
+    if (code.length < 2) {
+      setError('Enter a coupon code (at least 2 characters) or an offer name to generate one')
+      return
+    }
     if (form.value.trim() === '' || !Number.isFinite(value) || value <= 0) {
       setError(form.type === 'percentage' ? 'Enter a discount percentage greater than 0' : 'Enter a discount amount greater than 0')
       return
@@ -2072,9 +2208,11 @@ function AdminOffers() {
   const handleEdit = (c: CouponRecord) => {
     setEditingId(c.id)
     setShowForm(true)
+    setCodeAuto(false)
     setError(null)
     setSaved(null)
     setForm({
+      name: '',
       code: c.code,
       type: c.type,
       value: String(c.value),
@@ -2152,42 +2290,78 @@ function AdminOffers() {
         </div>
           <form onSubmit={handleSave} className="space-y-3">
             <div className="grid md:grid-cols-2 gap-3">
+              <div className="md:col-span-2">
+                <label htmlFor="coupon-name" className="text-[10px] text-[#A1A1A1] block mb-1">
+                  Offer Name (generates the coupon code)
+                </label>
+                <input
+                  id="coupon-name"
+                  value={form.name}
+                  onChange={(e) => updateForm({ name: e.target.value }, { regenerate: !editingId && codeAuto })}
+                  placeholder="e.g. Monsoon Sale, Welcome Offer, Flat 200 Off"
+                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                />
+                <span className="text-[10px] text-[#A1A1A1]/70">
+                  Example: “Monsoon Sale” + 10% → MONSOONSALE10. You can still edit the code manually below.
+                </span>
+              </div>
               <div>
                 <label htmlFor="coupon-code" className="text-[10px] text-[#A1A1A1] block mb-1">
-                  Coupon Code {editingId ? '' : '(auto-generated)'}
+                  Coupon Code {codeAuto && !editingId ? '(auto from name)' : '(editable)'}
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     id="coupon-code"
                     value={form.code}
-                    readOnly={!editingId}
-                    onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
-                    placeholder="Auto-generated"
-                    className={`w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] font-mono tracking-wider ${
-                      editingId ? '' : 'text-[#C6A66B] cursor-default'
-                    }`}
+                    onChange={(e) => {
+                      setCodeAuto(false)
+                      setForm({ ...form, code: normalizeCouponCode(e.target.value) })
+                    }}
+                    placeholder="e.g. WELCOME10"
+                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] font-mono tracking-wider text-[#C6A66B]"
                   />
+                  {!editingId && form.name.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCodeAuto(true)
+                        setForm((prev) => ({ ...prev, code: codeFromForm(prev) }))
+                      }}
+                      title="Generate code from offer name"
+                      aria-label="Generate coupon code from offer name"
+                      className="px-2.5 border border-[#292929] text-[#A1A1A1] hover:text-white hover:border-[#C6A66B] transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {!editingId && (
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, code: generateCouponCode() })}
-                      title="Generate a new code"
-                      aria-label="Generate a new coupon code"
+                      onClick={() => {
+                        setCodeAuto(false)
+                        setForm({ ...form, code: generateCouponCode() })
+                      }}
+                      title="Generate a random code"
+                      aria-label="Generate a random coupon code"
                       className="px-2.5 border border-[#292929] text-[#A1A1A1] hover:text-white hover:border-[#C6A66B] transition-colors"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-                {!editingId && (
-                  <span className="text-[10px] text-[#A1A1A1]/70">Code is generated automatically — share it with customers as-is.</span>
-                )}
+                <span className="text-[10px] text-[#A1A1A1]/70">
+                  {codeAuto && !editingId
+                    ? 'Type an offer name to shape the code, or edit the code directly.'
+                    : 'Manual code — letters, numbers, hyphen and underscore only.'}
+                </span>
               </div>
               <div>
                 <label className="text-[10px] text-[#A1A1A1] block mb-1">Type</label>
                 <select
                   value={form.type}
-                  onChange={(e) => setForm({ ...form, type: e.target.value as 'percentage' | 'fixed' })}
+                  onChange={(e) =>
+                    updateForm({ type: e.target.value as 'percentage' | 'fixed' }, { regenerate: !editingId && codeAuto })
+                  }
                   className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
                 >
                   <option value="percentage">Percentage (%)</option>
@@ -2199,7 +2373,9 @@ function AdminOffers() {
                 <input
                   type="number"
                   value={form.value}
-                  onChange={(e) => setForm({ ...form, value: e.target.value })}
+                  onChange={(e) =>
+                    updateForm({ value: e.target.value }, { regenerate: !editingId && codeAuto })
+                  }
                   placeholder="e.g. 10"
                   className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
                 />

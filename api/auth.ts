@@ -10,6 +10,8 @@ import {
   validateBody,
   RegisterSchema,
   AdminLoginSchema,
+  RequestOtpSchema,
+  ResetPasswordSchema,
   handleCorsPreflight,
   rateLimit,
   isProduction,
@@ -19,13 +21,221 @@ import {
   type ApiRequest
 } from './_utils.js'
 import { clientIp } from './_utils.js'
-import { pool, query } from './db.js'
+import { pool, query, getClient } from './db.js'
+import {
+  OtpError,
+  normalizeIdentifier,
+  maskDestination,
+  hashOtp,
+  otpMatches,
+  generateOtp,
+  sendOtpMessage,
+  type NormalizedIdentifier
+} from './_otp.js'
 
 /* Admin credentials must be configured via ADMIN_EMAIL / ADMIN_PASSWORD.
    There is intentionally no hard-coded fallback credential. */
 
 /* In-memory user store: LOCAL DEV ONLY (no DATABASE_URL). Production uses public.profiles. */
-const users: Map<string, { id: string; email: string; passwordHash: string; role: string; createdAt: number }> = new Map()
+const users: Map<
+  string,
+  {
+    id: string
+    email: string
+    passwordHash: string
+    role: string
+    createdAt: number
+    fullName?: string | null
+    phone?: string | null
+  }
+> = new Map()
+
+/* Local-dev OTP store (used only when DATABASE_URL is absent). */
+const localOtps = new Map<
+  string,
+  { channel: 'email' | 'sms'; otpHash: string; expiresAt: number; attempts: number }
+>()
+
+let resetTableReady = false
+
+async function ensureResetTable(): Promise<void> {
+  if (resetTableReady) return
+  await query(`
+    CREATE TABLE IF NOT EXISTS public.password_reset_otps (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+      channel text NOT NULL CHECK (channel IN ('email', 'sms')),
+      destination text NOT NULL,
+      otp_hash text NOT NULL,
+      expires_at timestamptz NOT NULL,
+      attempts int NOT NULL DEFAULT 0,
+      used_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )
+  `)
+  await query(
+    'CREATE INDEX IF NOT EXISTS password_reset_otps_user_idx ON public.password_reset_otps (user_id, created_at DESC)'
+  )
+  resetTableReady = true
+}
+
+type OtpUser = { id: string; email: string; phone: string | null; full_name: string | null }
+
+async function findOtpUser(ident: NormalizedIdentifier): Promise<OtpUser | null> {
+  if (pool) {
+    const r =
+      ident.channel === 'email'
+        ? await query(
+            `SELECT id, email, phone, full_name FROM public.profiles
+             WHERE role = 'customer' AND lower(email) = $1 LIMIT 1`,
+            [ident.value]
+          )
+        : await query(
+            `SELECT id, email, phone, full_name FROM public.profiles
+             WHERE role = 'customer'
+               AND (
+                 regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') = $2
+                 OR right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = $1
+               )
+             LIMIT 1`,
+            [ident.last10, ident.value]
+          )
+    const row = r.rows[0] as OtpUser | undefined
+    return row ?? null
+  }
+  const u = Array.from(users.values()).find((x) => {
+    if (x.role !== 'customer') return false
+    if (ident.channel === 'email') return x.email === ident.value
+    const digits = (x.phone || '').replace(/\D/g, '')
+    return Boolean(digits) && (digits === ident.value || digits.endsWith(ident.last10))
+  })
+  return u ? { id: u.id, email: u.email, phone: u.phone ?? null, full_name: u.fullName ?? null } : null
+}
+
+async function handleRequestOtp(identifier: string) {
+  const ident = normalizeIdentifier(identifier)
+  const user = await findOtpUser(ident)
+  const generic = {
+    ok: true,
+    message: 'If an account matches, a 6-digit OTP has been sent.',
+    channel: ident.channel,
+    destination: maskDestination(ident.channel, ident.value),
+    expiresInMinutes: 10,
+    devOtp: undefined as string | undefined
+  }
+  if (!user) return generic
+
+  const otp = generateOtp()
+  const otpHash = hashOtp(otp)
+  const expiresAt = Date.now() + 10 * 60 * 1000
+  const smsTarget = (user.phone || '').replace(/\D/g, '') || ident.value
+  const destination = ident.channel === 'email' ? user.email : smsTarget
+
+  if (pool) {
+    await ensureResetTable()
+    await query('DELETE FROM public.password_reset_otps WHERE user_id = $1 AND used_at IS NULL', [user.id])
+    await query(
+      `INSERT INTO public.password_reset_otps (user_id, channel, destination, otp_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [user.id, ident.channel, destination, otpHash, new Date(expiresAt).toISOString()]
+    )
+  } else {
+    localOtps.set(user.id, { channel: ident.channel, otpHash, expiresAt, attempts: 0 })
+  }
+
+  try {
+    await sendOtpMessage(ident.channel, destination, otp)
+    return {
+      ...generic,
+      destination: maskDestination(ident.channel, destination),
+      message: `OTP sent to ${maskDestination(ident.channel, destination)}. It is valid for 10 minutes.`
+    }
+  } catch (err) {
+    if (err instanceof OtpError && err.status === 503 && !isProduction()) {
+      console.warn(`[api/auth] OTP provider not configured; dev OTP for ${user.email}: ${otp}`)
+      return {
+        ...generic,
+        devOtp: otp,
+        message: `OTP delivery is not configured on this environment, so here is your development OTP for ${maskDestination(ident.channel, destination)}.`
+      }
+    }
+    if (pool) {
+      await query('DELETE FROM public.password_reset_otps WHERE user_id = $1 AND used_at IS NULL', [user.id]).catch(
+        () => undefined
+      )
+    }
+    throw err
+  }
+}
+
+async function handleResetPassword(identifier: string, otp: string, newPassword: string) {
+  const ident = normalizeIdentifier(identifier)
+  const user = await findOtpUser(ident)
+  if (!user) throw new OtpError(400, 'Invalid or expired OTP. Request a new one.')
+
+  const newHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS)
+
+  if (pool) {
+    await ensureResetTable()
+    const r = await query(
+      `SELECT id, otp_hash, attempts, expires_at FROM public.password_reset_otps
+       WHERE user_id = $1 AND channel = $2 AND used_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+      [user.id, ident.channel]
+    )
+    const row = r.rows[0] as
+      | { id: string; otp_hash: string; attempts: number; expires_at: string }
+      | undefined
+    if (!row) throw new OtpError(400, 'Invalid or expired OTP. Request a new one.')
+    if (Number(row.attempts) >= 5) {
+      throw new OtpError(429, 'Too many incorrect attempts. Please request a new OTP.')
+    }
+    if (new Date(row.expires_at).getTime() < Date.now()) {
+      throw new OtpError(400, 'This OTP has expired. Please request a new one.')
+    }
+    if (!otpMatches(otp, row.otp_hash)) {
+      await query('UPDATE public.password_reset_otps SET attempts = attempts + 1 WHERE id = $1', [row.id])
+      throw new OtpError(400, 'Incorrect OTP. Please check and try again.')
+    }
+
+    const client = await getClient()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        'UPDATE public.profiles SET password_hash = $1, updated_at = now() WHERE id = $2',
+        [newHash, user.id]
+      )
+      await client.query('UPDATE public.password_reset_otps SET used_at = now() WHERE id = $1', [row.id])
+      await client.query('COMMIT')
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined)
+      throw err
+    } finally {
+      client.release()
+    }
+  } else {
+    const entry = localOtps.get(user.id)
+    if (!entry || entry.channel !== ident.channel) {
+      throw new OtpError(400, 'Invalid or expired OTP. Request a new one.')
+    }
+    if (entry.attempts >= 5) {
+      throw new OtpError(429, 'Too many incorrect attempts. Please request a new OTP.')
+    }
+    if (entry.expiresAt < Date.now()) {
+      throw new OtpError(400, 'This OTP has expired. Please request a new one.')
+    }
+    if (!otpMatches(otp, entry.otpHash)) {
+      entry.attempts += 1
+      throw new OtpError(400, 'Incorrect OTP. Please check and try again.')
+    }
+    const existing = users.get(user.id)
+    if (!existing) throw new OtpError(400, 'Invalid or expired OTP. Request a new one.')
+    users.set(user.id, { ...existing, passwordHash: newHash })
+    localOtps.delete(user.id)
+  }
+
+  return { ok: true, message: 'Password updated successfully. You can now sign in.' }
+}
 
 const BCRYPT_ROUNDS = 10
 /* Pre-computed hash so login for unknown emails costs the same as for known ones. */
@@ -37,19 +247,43 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb)
 }
 
-type StoredUser = { id: string; email: string; passwordHash: string; role: string }
+type StoredUser = {
+  id: string
+  email: string
+  passwordHash: string
+  role: string
+  full_name?: string | null
+  phone?: string | null
+}
 
 async function findUser(email: string): Promise<StoredUser | null> {
   if (pool) {
     const r = await query(
-      'SELECT id, email, password_hash, role FROM public.profiles WHERE lower(email) = $1 LIMIT 1',
+      'SELECT id, email, password_hash, role, full_name, phone FROM public.profiles WHERE lower(email) = $1 LIMIT 1',
       [email]
     )
-    const row = r.rows[0] as { id: string; email: string; password_hash: string | null; role: string } | undefined
+    const row = r.rows[0] as
+      | {
+          id: string
+          email: string
+          password_hash: string | null
+          role: string
+          full_name: string | null
+          phone: string | null
+        }
+      | undefined
     if (!row || !row.password_hash) return null
-    return { id: row.id, email: row.email, passwordHash: row.password_hash, role: row.role }
+    return {
+      id: row.id,
+      email: row.email,
+      passwordHash: row.password_hash,
+      role: row.role,
+      full_name: row.full_name,
+      phone: row.phone
+    }
   }
-  return Array.from(users.values()).find((u) => u.email === email) ?? null
+  const u = Array.from(users.values()).find((x) => x.email === email)
+  return u ? { ...u, full_name: u.fullName ?? null, phone: u.phone ?? null } : null
 }
 
 export default async function handler(
@@ -80,7 +314,25 @@ export default async function handler(
       sendJson(res, 401, { error: 'Invalid or expired token' })
       return
     }
-    sendJson(res, 200, { valid: true, user: decoded })
+    let user = decoded
+    if (decoded.role === 'customer' && typeof decoded.sub === 'string') {
+      try {
+        if (pool) {
+          const r = await query(
+            'SELECT full_name, phone FROM public.profiles WHERE id = $1 LIMIT 1',
+            [decoded.sub]
+          )
+          const row = r.rows[0] as { full_name: string | null; phone: string | null } | undefined
+          if (row) user = { ...decoded, full_name: row.full_name, phone: row.phone }
+        } else {
+          const local = users.get(decoded.sub)
+          if (local) user = { ...decoded, full_name: local.fullName ?? null, phone: local.phone ?? null }
+        }
+      } catch {
+        /* profile enrichment is best-effort; session stays valid */
+      }
+    }
+    sendJson(res, 200, { valid: true, user })
     return
   }
 
@@ -182,7 +434,15 @@ export default async function handler(
           sendJson(res, 409, { error: 'Email already registered' })
           return
         }
-        users.set(id, { id, email: normEmail, passwordHash, role: 'customer', createdAt: Date.now() })
+        users.set(id, {
+          id,
+          email: normEmail,
+          passwordHash,
+          role: 'customer',
+          createdAt: Date.now(),
+          fullName: full_name ?? null,
+          phone: phone ?? null
+        })
       }
 
       const token = signToken({ sub: id, email: normEmail, role: 'customer' })
@@ -215,8 +475,44 @@ export default async function handler(
       const token = signToken({ sub: user.id, email: user.email, role: user.role })
       sendJson(res, 200, {
         token,
-        user: { id: user.id, email: user.email, role: user.role }
+        user: {
+          id: user.id,
+          email: user.email,
+          role: user.role,
+          full_name: user.full_name ?? null,
+          phone: user.phone ?? null
+        }
       })
+      return
+    }
+
+    /* ---- Password reset: request a 6-digit OTP via email or mobile ---- */
+    if (body.action === 'request_otp') {
+      const validation = await validateBody(req, RequestOtpSchema)
+      if (!validation.ok) {
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: err.errors[0] || 'Enter a valid email or mobile number', details: err.errors })
+        return
+      }
+      const result = await handleRequestOtp(validation.data.identifier)
+      sendJson(res, 200, result)
+      return
+    }
+
+    /* ---- Password reset: verify OTP + set a new password ---- */
+    if (body.action === 'reset_password') {
+      const validation = await validateBody(req, ResetPasswordSchema)
+      if (!validation.ok) {
+        const err = validation as { ok: false; errors: string[] }
+        sendJson(res, 400, { error: err.errors[0] || 'Validation failed', details: err.errors })
+        return
+      }
+      const result = await handleResetPassword(
+        validation.data.identifier,
+        validation.data.otp,
+        validation.data.newPassword
+      )
+      sendJson(res, 200, result)
       return
     }
 
@@ -230,6 +526,10 @@ export default async function handler(
   } catch (err) {
     if (err instanceof SyntaxError) {
       sendJson(res, 400, { error: 'Invalid request payload' })
+      return
+    }
+    if (err instanceof OtpError) {
+      sendJson(res, err.status, { error: err.message })
       return
     }
     console.error('[api/auth] failed:', err)

@@ -2,7 +2,7 @@
  * Order confirmation page — shows the order that was just placed.
  */
 import { Link, useLocation } from 'react-router-dom'
-import { CheckCircle2, PackageSearch } from 'lucide-react'
+import { CheckCircle2, PackageSearch, ArrowRight } from 'lucide-react'
 import { useCart } from '@/contexts/CartContext'
 import type { OrderResponse } from '@/lib/api'
 
@@ -17,22 +17,24 @@ export default function OrderConfirmed() {
   if (!order) {
     return (
       <section className="max-w-[700px] mx-auto px-4 md:px-6 py-10 text-center">
-        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-8 rounded-lg">
-          <PackageSearch className="w-12 h-12 mx-auto text-[#C6A66B] mb-4" />
-          <h1 className="bebas text-[32px] tracking-wide">NO RECENT ORDER FOUND</h1>
-          <p className="text-sm text-[#A1A1A1] mt-2">
+        <div className="bg-white border border-slate-200/80 p-8 sm:p-10 rounded-3xl">
+          <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
+            <PackageSearch className="w-8 h-8" />
+          </div>
+          <h1 className="text-[24px] font-extrabold tracking-tight text-slate-900">No recent order found</h1>
+          <p className="text-sm text-slate-500 mt-2">
             If you just placed an order, check your order history in My Account.
           </p>
-          <div className="grid sm:grid-cols-2 gap-3 mt-8">
+          <div className="grid sm:grid-cols-2 gap-3 mt-7">
             <Link
               to="/shop"
-              className="border border-[#292929] py-3 text-sm hover:bg-white hover:text-black transition-colors"
+              className="border border-slate-200 rounded-xl py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
             >
               Continue Shopping
             </Link>
             <Link
               to="/account"
-              className="bg-[#C6A66B] text-black py-3 text-sm font-semibold hover:bg-[#E4C284] transition-colors"
+              className="bg-rose-600 text-white rounded-xl py-3 text-sm font-bold hover:bg-rose-700 transition-colors"
             >
               My Orders
             </Link>
@@ -55,44 +57,48 @@ export default function OrderConfirmed() {
 
   return (
     <section className="max-w-[700px] mx-auto px-4 md:px-6 py-10 text-center">
-      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-8 rounded-lg">
-        <CheckCircle2 className="w-14 h-14 mx-auto text-emerald-400 mb-4" />
-        <div className="text-[11px] tracking-[0.2em] text-[#A1A1A1] mt-1">THANK YOU FOR YOUR ORDER</div>
-        <h1 className="bebas text-[36px] tracking-wide mt-1">ORDER CONFIRMED</h1>
-        <div className="text-sm text-[#A1A1A1] mt-3">
-          Order ID: <span className="text-white font-semibold">{order.id}</span> &nbsp;·&nbsp; Status:{' '}
-          <span className="text-emerald-400 capitalize">{order.status}</span>
+      <div className="bg-white border border-slate-200/80 p-6 sm:p-9 rounded-3xl shadow-[0_18px_50px_rgba(15,23,42,0.06)]">
+        <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-4">
+          <CheckCircle2 className="w-9 h-9" />
         </div>
-        <div className="text-left bg-[#141414] border border-[#1C1C1C] p-4 mt-6 rounded">
-          <div className="text-xs tracking-[0.15em] text-[#A1A1A1] mb-3">ORDER SUMMARY</div>
-          <div className="flex justify-between text-xs py-1.5">
-            <span className="text-[#A1A1A1]">Placed</span>
-            <span>{placedLabel}</span>
+        <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold">THANK YOU FOR YOUR ORDER</div>
+        <h1 className="text-[28px] sm:text-[34px] font-extrabold tracking-tight text-slate-900 mt-1.5">
+          Order Confirmed!
+        </h1>
+        <div className="text-sm text-slate-500 mt-2.5">
+          Order ID: <span className="text-slate-900 font-bold">{order.id}</span> &nbsp;·&nbsp; Status:{' '}
+          <span className="text-emerald-600 font-semibold capitalize">{order.status}</span>
+        </div>
+        <div className="text-left bg-slate-50 border border-slate-200/80 p-4 sm:p-5 mt-6 rounded-2xl">
+          <div className="text-[11px] font-bold text-slate-500 mb-3 tracking-[0.1em]">ORDER SUMMARY</div>
+          <div className="flex justify-between text-[13px] py-1.5">
+            <span className="text-slate-500">Placed</span>
+            <span className="font-medium text-slate-800">{placedLabel}</span>
           </div>
-          <div className="flex justify-between text-xs py-1.5">
-            <span className="text-[#A1A1A1]">Payment method</span>
-            <span>{order.paymentMethod}</span>
+          <div className="flex justify-between text-[13px] py-1.5">
+            <span className="text-slate-500">Payment method</span>
+            <span className="font-medium text-slate-800">{order.paymentMethod}</span>
           </div>
-          <div className="flex justify-between font-bold border-t border-[#1C1C1C] pt-3 mt-2">
+          <div className="flex justify-between font-extrabold text-slate-900 border-t border-slate-200 pt-3 mt-2 text-base">
             <span>Total ({order.paymentMethod})</span>
             <span>₹{order.total.toLocaleString('en-IN')}</span>
           </div>
         </div>
-        <p className="text-xs text-[#A1A1A1] mt-4">
-          Your cart has been cleared. Track this order from My Account.
+        <p className="text-xs text-slate-500 mt-4">
+          Your bag has been cleared. Track this order anytime from My Account.
         </p>
         <div className="grid grid-cols-2 gap-3 mt-6">
           <Link
             to="/shop"
-            className="border border-[#292929] py-3 text-sm hover:bg-white hover:text-black transition-colors"
+            className="border border-slate-200 rounded-xl py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
           >
             Continue Shopping
           </Link>
           <Link
             to="/account"
-            className="bg-[#C6A66B] text-black py-3 text-sm font-semibold hover:bg-[#E4C284] transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 bg-rose-600 text-white rounded-xl py-3 text-sm font-bold hover:bg-rose-700 transition-colors"
           >
-            Track Order
+            Track Order <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
       </div>

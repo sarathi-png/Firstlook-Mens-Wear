@@ -12,6 +12,12 @@ describe('colorNameFromRgb', () => {
     expect(colorNameFromRgb(150, 150, 150)).toBe('Grey')
   })
 
+  it('does not mislabel dark saturated blues as black', () => {
+    expect(colorNameFromRgb(10, 22, 48)).toBe('Ink Blue')
+    expect(colorNameFromRgb(18, 38, 78)).not.toBe('Black')
+    expect(colorNameFromRgb(5, 5, 5)).toBe('Black')
+  })
+
   it('names chromatic garment colours', () => {
     expect(colorNameFromRgb(20, 35, 90)).toBe('Navy')
     expect(colorNameFromRgb(40, 110, 200)).toBe('Blue')

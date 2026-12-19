@@ -125,6 +125,20 @@ export interface AuthUser {
   email: string
   role: 'customer' | 'admin'
   token?: string
+  full_name?: string | null
+  phone?: string | null
+}
+
+export interface CustomerRecord {
+  id: string
+  email: string
+  fullName: string
+  phone: string
+  role: 'customer'
+  createdAt: string
+  orders: number
+  totalSpent: number
+  lastOrderAt: string | null
 }
 
 let cachedToken: string | null = null
@@ -258,6 +272,41 @@ export function logout(): void {
   setAuthToken(null)
 }
 
+export interface RequestOtpResponse {
+  ok: boolean
+  message: string
+  channel: 'email' | 'sms'
+  destination: string
+  expiresInMinutes: number
+  devOtp?: string
+}
+
+/** Sends a 6-digit password-reset OTP to the customer's email or mobile. */
+export async function requestPasswordResetOtp(identifier: string): Promise<RequestOtpResponse> {
+  const res = await request('/api/auth', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'request_otp', identifier })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not send OTP. Please try again.')
+  return data as RequestOtpResponse
+}
+
+/** Verifies the OTP and sets the new password. */
+export async function resetPasswordWithOtp(payload: {
+  identifier: string
+  otp: string
+  newPassword: string
+}): Promise<{ ok: boolean; message: string }> {
+  const res = await request('/api/auth', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'reset_password', ...payload })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not reset password. Please try again.')
+  return data
+}
+
 /* ---------------------------------------------------------------- Products */
 
 export async function fetchProducts({
@@ -368,6 +417,18 @@ export async function fetchOrders({
   const data = await res.json()
   if (!res.ok) throw new Error(data.error || 'Failed to load orders')
   return { orders: (data.orders ?? []) as OrderRecord[], storage: data.storage ?? 'memory' }
+}
+
+/* ---------------------------------------------------------------- Customers (admin) */
+
+export async function fetchCustomers(): Promise<{ customers: CustomerRecord[]; storage: string }> {
+  const res = await request('/api/customers', { headers: authHeaders() })
+  if (res.status === 404) {
+    return { customers: [], storage: 'memory' }
+  }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Failed to load customers')
+  return { customers: (data.customers ?? []) as CustomerRecord[], storage: data.storage ?? 'neon' }
 }
 
 /* ---------------------------------------------------------------- Contact */

@@ -1,18 +1,22 @@
 /**
- * Navbar — sticky header with cart count, auth, admin entry, and mobile menu.
+ * Navbar — modern marketplace header: announcement strip, search, navigation,
+ * account/cart actions and a responsive mobile menu. Admin is intentionally
+ * not linked anywhere in the storefront (accessible only via /admin URL).
  */
-import { useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
-import { ShoppingBag, User, Menu, X, LogOut, Shield } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ShoppingBag, User, Menu, X, LogOut, Search } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useCart } from '@/contexts/CartContext'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
 
 export function Navbar() {
-  const { user, isAuthenticated, isAdmin, logout } = useAuth()
+  const { user, isAuthenticated, logout } = useAuth()
   const { cartCount } = useCart()
   const [mobileMenu, setMobileMenu] = useState(false)
+  const [query, setQuery] = useState('')
   const location = useLocation()
+  const navigate = useNavigate()
   const brandLogo = useBrandLogo()
 
   const isActive = (path: string) => location.pathname === path
@@ -25,105 +29,136 @@ export function Navbar() {
     { l: 'Contact', v: '/contact' }
   ]
 
-  return (
-    <header className="sticky top-0 z-40 bg-[#080808]/80 backdrop-blur-xl border-b border-white/[0.06]">
-      <div className="max-w-[1440px] mx-auto px-4 md:px-8 h-[64px] flex items-center justify-between">
-        <div className="flex items-center gap-10">
-          <Link to="/" className="flex items-center gap-3 cursor-pointer group" aria-label="First Look Menswear home">
-            {brandLogo ? (
-              <img
-                src={brandLogo}
-                alt="First Look Menswear logo"
-                className="h-[36px] w-auto max-w-[130px] object-contain"
-              />
-            ) : (
-              <div className="w-[36px] h-[36px] bg-white text-black flex items-center justify-center font-bold text-[11px] tracking-[0.14em] group-hover:bg-[#C6A66B] transition-colors">
-                FL
-              </div>
-            )}
-            <div className="hidden sm:block leading-none">
-              <div className="bebas text-[22px] tracking-[0.16em] leading-none">FIRST LOOK</div>
-              <div className="text-[9px] tracking-[0.22em] text-[#A1A1A1] -mt-1">MENSWEAR · SENDURAI</div>
-            </div>
-          </Link>
-          <nav className="hidden md:flex items-center gap-7 text-[12.5px] tracking-[0.04em]" aria-label="Primary">
-            {navLinks.map((it) => (
-              <Link
-                key={it.v}
-                to={it.v}
-                aria-current={isActive(it.v) ? 'page' : undefined}
-                className={`relative py-1 transition-colors ${isActive(it.v) ? 'text-white' : 'text-[#A1A1A1] hover:text-white'}`}
-              >
-                {it.l}
-                {isActive(it.v) && (
-                  <div className="absolute -bottom-1 left-0 right-0 h-[1px] bg-white" />
-                )}
-              </Link>
-            ))}
-          </nav>
-        </div>
+  const submitSearch = (e: FormEvent) => {
+    e.preventDefault()
+    const q = query.trim()
+    navigate(q ? `/shop?q=${encodeURIComponent(q)}` : '/shop')
+    setMobileMenu(false)
+  }
 
-        <div className="flex items-center gap-2.5">
-          <Link
-            to={accountPath}
-            aria-label={isAuthenticated ? 'My account' : 'Sign in'}
-            className="w-9 h-9 bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white hover:text-black hover:border-white transition-all group"
-          >
-            <User className="w-[15px] h-[15px] text-[#A1A1A1] group-hover:text-black" />
-          </Link>
-          <Link
-            to="/cart"
-            aria-label={`Shopping bag, ${cartCount} item${cartCount === 1 ? '' : 's'}`}
-            className="relative w-9 h-9 bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white hover:text-black hover:border-white transition-all group"
-          >
-            <ShoppingBag className="w-[15px] h-[15px] text-[#A1A1A1] group-hover:text-black" />
-            {cartCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 bg-[#C6A66B] text-black text-[10px] min-w-[18px] h-[18px] px-1 flex items-center justify-center font-bold leading-none">
-                {cartCount}
+  return (
+    <header className="sticky top-0 z-40">
+      <div className="bg-gradient-to-r from-rose-600 via-pink-600 to-fuchsia-600 text-white text-[11px] sm:text-xs tracking-wide text-center px-3 py-2 font-medium">
+        Flat ₹99 delivery · 7-day easy returns · Cash on Delivery available
+      </div>
+      <div className="bg-white/95 backdrop-blur-xl border-b border-slate-200 shadow-[0_1px_12px_rgba(15,23,42,0.05)]">
+        <div className="max-w-[1440px] mx-auto px-4 md:px-8 h-[68px] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-8 min-w-0">
+            <Link to="/" className="flex items-center gap-2.5 cursor-pointer group shrink-0" aria-label="First Look Menswear home">
+              {brandLogo ? (
+                <img
+                  src={brandLogo}
+                  alt="First Look Menswear logo"
+                  className="h-[38px] w-auto max-w-[130px] object-contain"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-extrabold text-[13px] tracking-[0.08em] group-hover:bg-rose-600 transition-colors">
+                  FL
+                </div>
+              )}
+              <div className="hidden sm:block leading-none">
+                <div className="font-extrabold text-[18px] tracking-tight text-slate-900">FIRST LOOK</div>
+                <div className="text-[10px] tracking-[0.18em] text-rose-600 font-semibold mt-0.5">MENSWEAR</div>
+              </div>
+            </Link>
+            <nav className="hidden lg:flex items-center gap-7 text-[14px] font-medium" aria-label="Primary">
+              {navLinks.map((it) => (
+                <Link
+                  key={it.v}
+                  to={it.v}
+                  aria-current={isActive(it.v) ? 'page' : undefined}
+                  className={`relative py-1.5 transition-colors ${
+                    isActive(it.v) ? 'text-rose-600' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {it.l}
+                  {isActive(it.v) && (
+                    <span className="absolute -bottom-[10px] left-0 right-0 h-[2px] rounded-full bg-rose-600" />
+                  )}
+                </Link>
+              ))}
+            </nav>
+          </div>
+
+          <form onSubmit={submitSearch} className="hidden md:flex flex-1 max-w-[420px] relative" role="search">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search shirts, trousers, jackets…"
+              aria-label="Search products"
+              className="w-full bg-slate-100 border border-transparent focus:bg-white focus:border-rose-300 rounded-full pl-10 pr-4 py-2.5 text-[13.5px] text-slate-800 outline-none placeholder:text-slate-400 transition-colors"
+            />
+          </form>
+
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <Link
+              to={accountPath}
+              className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full text-slate-700 hover:bg-slate-100 transition-colors"
+              aria-label={isAuthenticated ? 'My account' : 'Sign in'}
+            >
+              <User className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span className="text-[13px] font-medium hidden md:inline">
+                {isAuthenticated ? (user?.email?.split('@')[0] || 'Account') : 'Sign In'}
               </span>
-            )}
-          </Link>
-          {isAuthenticated && isAdmin && (
-            <>
-              <Link
-                to="/admin"
-                className="hidden sm:inline-flex bg-white text-black px-3.5 py-2 text-[11px] tracking-[0.08em] font-medium hover:bg-[#E4C284] transition-colors"
-              >
-                ADMIN
-              </Link>
+            </Link>
+            <Link
+              to="/cart"
+              aria-label={`Shopping bag, ${cartCount} item${cartCount === 1 ? '' : 's'}`}
+              className="relative flex items-center gap-2 px-3 py-2 rounded-full text-slate-700 hover:bg-slate-100 transition-colors"
+            >
+              <ShoppingBag className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span className="text-[13px] font-medium hidden md:inline">Bag</span>
+              {cartCount > 0 && (
+                <span className="absolute -top-1 right-0 bg-rose-600 text-white text-[10px] min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center font-bold leading-none">
+                  {cartCount}
+                </span>
+              )}
+            </Link>
+            {isAuthenticated && (
               <button
                 type="button"
                 onClick={logout}
-                className="hidden md:flex items-center gap-1.5 bg-[#C6A66B]/10 border border-[#C6A66B]/20 text-[#C6A66B] px-3 py-2 text-[11px] hover:bg-[#C6A66B] hover:text-black transition-colors"
+                aria-label="Sign out"
+                title="Sign out"
+                className="hidden lg:flex w-9 h-9 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
               >
-                <LogOut className="w-3.5 h-3.5" /> Sign out
+                <LogOut className="w-4 h-4" aria-hidden="true" />
               </button>
-            </>
-          )}
-          <button
-            type="button"
-            className="md:hidden w-9 h-9 flex items-center justify-center border border-white/[0.08] bg-white/[0.06]"
-            onClick={() => setMobileMenu((open) => !open)}
-            aria-expanded={mobileMenu}
-            aria-controls="mobile-nav"
-            aria-label={mobileMenu ? 'Close menu' : 'Open menu'}
-          >
-            {mobileMenu ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
+            )}
+            <button
+              type="button"
+              className="lg:hidden w-10 h-10 flex items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700"
+              onClick={() => setMobileMenu((open) => !open)}
+              aria-expanded={mobileMenu}
+              aria-controls="mobile-nav"
+              aria-label={mobileMenu ? 'Close menu' : 'Open menu'}
+            >
+              {mobileMenu ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
         </div>
-      </div>
 
-      {mobileMenu && (
-        <nav id="mobile-nav" aria-label="Mobile" className="md:hidden bg-[#0F0F0F] border-t border-white/[0.06] overflow-hidden">
-          <div className="px-4 py-3 space-y-1">
+        {mobileMenu && (
+          <nav id="mobile-nav" aria-label="Mobile" className="lg:hidden bg-white border-t border-slate-100 px-4 pb-4 pt-3 space-y-1 shadow-lg">
+            <form onSubmit={submitSearch} className="relative mb-3" role="search">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search products…"
+                aria-label="Search products"
+                className="w-full bg-slate-100 rounded-full pl-10 pr-4 py-2.5 text-sm outline-none focus:border focus:border-rose-300"
+              />
+            </form>
             {navLinks.map((it) => (
               <Link
                 key={it.v}
                 to={it.v}
                 onClick={() => setMobileMenu(false)}
                 aria-current={isActive(it.v) ? 'page' : undefined}
-                className={`block py-3 text-[13px] border-b border-white/[0.06] transition-colors hover:text-white ${
-                  isActive(it.v) ? 'text-white' : 'text-[#A1A1A1]'
+                className={`block py-3 text-[14px] font-medium border-b border-slate-100 ${
+                  isActive(it.v) ? 'text-rose-600' : 'text-slate-700'
                 }`}
               >
                 {it.l}
@@ -132,42 +167,25 @@ export function Navbar() {
             <Link
               to={accountPath}
               onClick={() => setMobileMenu(false)}
-              className="block py-3 text-[13px] text-[#A1A1A1] hover:text-white border-b border-white/[0.06]"
+              className="block py-3 text-[14px] font-medium text-slate-700 border-b border-slate-100"
             >
-              {isAuthenticated ? `My Account${user?.email ? ` (${user.email})` : ''}` : 'Sign In'}
+              {isAuthenticated ? `My Account${user?.email ? ` (${user.email})` : ''}` : 'Sign In / Create Account'}
             </Link>
-            {isAuthenticated && isAdmin ? (
-              <>
-                <Link
-                  to="/admin"
-                  onClick={() => setMobileMenu(false)}
-                  className="flex items-center gap-2 py-3 text-[13px] text-[#C6A66B] border-b border-white/[0.06]"
-                >
-                  <Shield className="w-4 h-4" /> Admin Dashboard
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => {
-                    logout()
-                    setMobileMenu(false)
-                  }}
-                  className="flex items-center gap-2 w-full text-left py-3 text-[13px] text-[#A1A1A1] hover:text-white"
-                >
-                  <LogOut className="w-4 h-4" /> Sign out
-                </button>
-              </>
-            ) : (
-              <Link
-                to="/auth?mode=admin"
-                onClick={() => setMobileMenu(false)}
-                className="flex items-center gap-2 py-3 text-[13px] text-[#A1A1A1] hover:text-white"
+            {isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => {
+                  logout()
+                  setMobileMenu(false)
+                }}
+                className="flex items-center gap-2 w-full text-left py-3 text-[14px] font-medium text-slate-500"
               >
-                <Shield className="w-4 h-4" /> Admin Sign In
-              </Link>
+                <LogOut className="w-4 h-4" /> Sign out
+              </button>
             )}
-          </div>
-        </nav>
-      )}
+          </nav>
+        )}
+      </div>
     </header>
   )
 }

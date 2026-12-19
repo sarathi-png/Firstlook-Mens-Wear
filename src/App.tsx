@@ -5,9 +5,9 @@
  * /order-confirmed, /contact, /account, /auth
  * Admin routes: /admin (renders Admin portal, requires admin session)
  *
- * The landing route (/) uses its own floating glass-pill header and is a
- * single immersive showroom screen, so the global Navbar/Footer are hidden
- * there to avoid duplicate chrome. All other routes keep the standard shell.
+ * The admin console (/admin) renders its own full-screen dark shell, so the
+ * storefront Navbar/Footer are hidden there. Every storefront page (including
+ * the new marketplace-style home) uses the shared light Navbar/Footer.
  */
 import type { ReactNode } from 'react'
 import { Suspense, lazy, useEffect } from 'react'
@@ -32,14 +32,14 @@ import { trackEvent } from '@/lib/api'
 
 function AppShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
-  const hideChrome = pathname === '/' || pathname.startsWith('/admin')
+  const hideChrome = pathname.startsWith('/admin')
 
   useEffect(() => {
     trackEvent({ event: 'page_view', path: pathname })
   }, [pathname])
 
   return (
-    <div className="min-h-screen bg-[#080808] text-white selection:bg-[#C6A66B]/30">
+    <div className="min-h-screen bg-[#F4F5F7] text-slate-900 selection:bg-rose-200/60">
       {!hideChrome && <Navbar />}
       <main>{children}</main>
       {!hideChrome && <Footer />}

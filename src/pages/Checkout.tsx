@@ -1,28 +1,30 @@
 /**
  * Checkout page — customer info, delivery address, payment method.
- * Country selector added before mobile number with dial-code prefix.
+ * Clean country selector + dial-code phone group (prefix inside the field).
  */
 import { useEffect, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
+import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/contexts/ToastContext'
 import { trackEvent } from '@/lib/api'
-import { Truck, RefreshCw, MapPin } from 'lucide-react'
+import { Truck, RefreshCw, MapPin, ShieldCheck, ArrowLeft } from 'lucide-react'
 import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
 
 type PaymentMethod = 'COD'
 
 export default function Checkout() {
   const { showToast } = useToast()
+  const { user } = useAuth()
   const navigate = useNavigate()
   const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
   const delivery = 99
   const total = subtotal + delivery
 
   const [checkoutForm, setCheckoutForm] = useState({
-    fullName: '',
+    fullName: user?.full_name || '',
     phone: '',
-    email: '',
+    email: user?.email || '',
     address: '',
     city: '',
     pinCode: ''
@@ -43,6 +45,13 @@ export default function Checkout() {
     return null
   }
 
+  const phoneLimits = country.minLength && country.maxLength
+    ? { min: country.minLength, max: country.maxLength }
+    : { min: 10, max: 15 }
+
+  const fieldBase =
+    'w-full mt-1.5 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-rose-400 focus:ring-4 focus:ring-rose-500/10'
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setFormError(null)
@@ -55,6 +64,10 @@ export default function Checkout() {
       !checkoutForm.pinCode.trim()
     ) {
       setFormError('Please fill in your name, phone number, and full delivery address.')
+      return
+    }
+    if (checkoutForm.phone.length < phoneLimits.min) {
+      setFormError(`Enter a valid ${country.name} mobile number (${phoneLimits.min} digits).`)
       return
     }
 
@@ -102,19 +115,29 @@ export default function Checkout() {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto px-4 md:px-6 py-6">
-      <div className="text-center mb-6">
-        <div className="text-[11px] tracking-[0.2em] text-[#A1A1A1]">STEP 2 OF 2</div>
-        <h1 className="bebas text-[32px] tracking-wide">CHECKOUT</h1>
+    <section className="max-w-[1120px] mx-auto px-4 md:px-6 py-6 md:py-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div>
+          <div className="text-[11px] tracking-[0.14em] text-rose-600 font-bold uppercase">Secure Checkout</div>
+          <h1 className="text-[26px] sm:text-[30px] font-extrabold tracking-tight text-slate-900 mt-1">
+            Checkout
+          </h1>
+        </div>
+        <Link to="/cart" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-slate-600 hover:text-rose-600">
+          <ArrowLeft className="w-4 h-4" /> Back to bag
+        </Link>
       </div>
 
       <form onSubmit={handleSubmit} className="grid lg:grid-cols-[1fr_360px] gap-6" noValidate>
         <div className="space-y-4">
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-sm font-semibold tracking-wide mb-4">1. CUSTOMER INFORMATION</h3>
-            <div className="grid md:grid-cols-2 gap-3">
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-rose-600 text-white text-[11px] flex items-center justify-center font-bold">1</span>
+              Customer Information
+            </h3>
+            <div className="grid md:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="checkout-name" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+                <label htmlFor="checkout-name" className="text-[12px] font-semibold text-slate-600">
                   Full Name
                 </label>
                 <input
@@ -122,50 +145,12 @@ export default function Checkout() {
                   value={checkoutForm.fullName}
                   onChange={(e) => setCheckoutForm({ ...checkoutForm, fullName: e.target.value })}
                   autoComplete="name"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="Your full name"
+                  className={fieldBase}
                 />
               </div>
-              <div className="flex gap-2">
-                <div className="min-w-[140px]">
-                  <label htmlFor="checkout-country" className="text-[11px] tracking-[0.15em] text-[#A1A1A1] uppercase block mb-1">
-                    Country
-                  </label>
-                  <select
-                    id="checkout-country"
-                    value={country.code}
-                    onChange={(e) => setCountry(COUNTRIES.find((c) => c.code === e.target.value) || DEFAULT_COUNTRY)}
-                    autoComplete="country"
-                    className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B] text-white"
-                  >
-                    {COUNTRIES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.name} ({c.dialCode})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex-1 relative">
-                  <label htmlFor="checkout-phone" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
-                    Mobile Number
-                  </label>
-                  <div className="absolute left-3 top-8 z-10 text-xs text-[#A1A1A1] pointer-events-none">
-                    {country.dialCode}
-                  </div>
-                  <input
-                    id="checkout-phone"
-                    value={checkoutForm.phone}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, '')
-                      setCheckoutForm({ ...checkoutForm, phone: digits })
-                    }}
-                    autoComplete="tel"
-                    inputMode="tel"
-                    className="w-full mt-1 pl-10 pr-4 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
-                  />
-                </div>
-              </div>
-              <div className="md:col-span-2">
-                <label htmlFor="checkout-email" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+              <div>
+                <label htmlFor="checkout-email" className="text-[12px] font-semibold text-slate-600">
                   Email Address (optional)
                 </label>
                 <input
@@ -174,29 +159,86 @@ export default function Checkout() {
                   value={checkoutForm.email}
                   onChange={(e) => setCheckoutForm({ ...checkoutForm, email: e.target.value })}
                   autoComplete="email"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="you@example.com"
+                  className={fieldBase}
                 />
               </div>
+
+              <div>
+                <label htmlFor="checkout-country" className="text-[12px] font-semibold text-slate-600 block">
+                  Country
+                </label>
+                <select
+                  id="checkout-country"
+                  value={country.code}
+                  onChange={(e) => {
+                    setCountry(COUNTRIES.find((c) => c.code === e.target.value) || DEFAULT_COUNTRY)
+                    setCheckoutForm((f) => ({ ...f, phone: '' }))
+                  }}
+                  autoComplete="country"
+                  className={`${fieldBase} appearance-none`}
+                >
+                  {COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.dialCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="checkout-phone" className="text-[12px] font-semibold text-slate-600 block">
+                  Mobile Number
+                </label>
+                <div className="mt-1.5 flex items-stretch bg-white border border-slate-200 rounded-xl overflow-hidden focus-within:border-rose-400 focus-within:ring-4 focus-within:ring-rose-500/10 transition-colors">
+                  <span className="flex items-center px-3 bg-slate-50 border-r border-slate-200 text-[13px] font-semibold text-slate-500 select-none shrink-0">
+                    {country.dialCode}
+                  </span>
+                  <input
+                    id="checkout-phone"
+                    value={checkoutForm.phone}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '')
+                      setCheckoutForm({ ...checkoutForm, phone: digits.slice(0, phoneLimits.max) })
+                    }}
+                    autoComplete="tel-national"
+                    inputMode="tel"
+                    maxLength={phoneLimits.max}
+                    minLength={phoneLimits.min}
+                    placeholder={`${phoneLimits.min} digits`}
+                    className="flex-1 min-w-0 w-full px-3.5 py-2.5 text-sm text-slate-900 outline-none border-0 bg-transparent placeholder:text-slate-400"
+                  />
+                </div>
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  {phoneLimits.min === phoneLimits.max
+                    ? `${phoneLimits.min} digits for ${country.name}`
+                    : `${phoneLimits.min}–${phoneLimits.max} digits for ${country.name}`}
+                </span>
+              </div>
+
               <div className="md:col-span-2">
-                <label htmlFor="checkout-coupon" className="text-[11px] tracking-[0.12em] text-[#A1A1A1] uppercase block mb-1">
+                <label htmlFor="checkout-coupon" className="text-[12px] font-semibold text-slate-600">
                   Coupon Code (optional)
                 </label>
                 <input
                   id="checkout-coupon"
                   value={coupon}
-                  onChange={(e) => setCoupon(e.target.value)}
+                  onChange={(e) => setCoupon(e.target.value.toUpperCase())}
                   autoComplete="off"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="e.g. WELCOME10"
+                  className={fieldBase}
                 />
               </div>
             </div>
           </div>
 
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-sm font-semibold tracking-wide mb-4">2. DELIVERY ADDRESS</h3>
-            <div className="grid md:grid-cols-2 gap-3">
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-rose-600 text-white text-[11px] flex items-center justify-center font-bold">2</span>
+              Delivery Address
+            </h3>
+            <div className="grid md:grid-cols-2 gap-4">
               <div className="md:col-span-2">
-                <label htmlFor="checkout-address" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+                <label htmlFor="checkout-address" className="text-[12px] font-semibold text-slate-600">
                   Street Address
                 </label>
                 <input
@@ -204,11 +246,12 @@ export default function Checkout() {
                   value={checkoutForm.address}
                   onChange={(e) => setCheckoutForm({ ...checkoutForm, address: e.target.value })}
                   autoComplete="street-address"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="Door no, street, area"
+                  className={fieldBase}
                 />
               </div>
               <div>
-                <label htmlFor="checkout-city" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+                <label htmlFor="checkout-city" className="text-[12px] font-semibold text-slate-600">
                   Town / City
                 </label>
                 <input
@@ -216,11 +259,12 @@ export default function Checkout() {
                   value={checkoutForm.city}
                   onChange={(e) => setCheckoutForm({ ...checkoutForm, city: e.target.value })}
                   autoComplete="address-level2"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="City or town"
+                  className={fieldBase}
                 />
               </div>
               <div>
-                <label htmlFor="checkout-pin" className="text-[11px] tracking-[0.12em] text-[#A1A1A1]">
+                <label htmlFor="checkout-pin" className="text-[12px] font-semibold text-slate-600">
                   PIN Code
                 </label>
                 <input
@@ -229,27 +273,32 @@ export default function Checkout() {
                   onChange={(e) => setCheckoutForm({ ...checkoutForm, pinCode: e.target.value })}
                   autoComplete="postal-code"
                   inputMode="numeric"
-                  className="w-full mt-1 bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                  placeholder="6-digit PIN"
+                  className={fieldBase}
                 />
               </div>
             </div>
           </div>
 
-          <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
-            <h3 className="text-sm font-semibold tracking-wide mb-4">3. PAYMENT METHOD</h3>
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-rose-600 text-white text-[11px] flex items-center justify-center font-bold">3</span>
+              Payment Method
+            </h3>
             <div className="space-y-3">
               <button
                 type="button"
                 onClick={() => setPaymentMethod('COD')}
                 aria-pressed={paymentMethod === 'COD'}
-                className={`w-full flex items-center gap-3 px-4 py-3 border rounded text-left transition-colors ${
-                  paymentMethod === 'COD'
-                    ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
-                    : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/20'
-                }`}
+                className="w-full flex items-center gap-3 px-4 py-3.5 border-2 rounded-xl text-left transition-colors bg-rose-50/60 border-rose-400"
               >
-                <MapPin className="w-4 h-4" />
-                <span>Cash on Delivery</span>
+                <span className="w-9 h-9 rounded-full bg-rose-600 text-white flex items-center justify-center">
+                  <MapPin className="w-4 h-4" />
+                </span>
+                <span>
+                  <span className="block text-sm font-bold text-slate-900">Cash on Delivery</span>
+                  <span className="block text-[11px] text-slate-500">Pay in cash when your order arrives</span>
+                </span>
               </button>
             </div>
           </div>
@@ -257,50 +306,66 @@ export default function Checkout() {
           <button
             type="submit"
             disabled={orderSubmitting}
-            className="w-full bg-[#C6A66B] text-black py-4 text-sm font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+            className="w-full bg-rose-600 text-white py-4 rounded-xl text-sm font-bold hover:bg-rose-700 disabled:opacity-50 transition-colors shadow-lg shadow-rose-600/20"
           >
-            {orderSubmitting ? 'Placing Order...' : 'PLACE ORDER — ₹' + total.toLocaleString('en-IN')}
+            {orderSubmitting ? 'Placing Order…' : `PLACE ORDER · ₹${total.toLocaleString('en-IN')}`}
           </button>
           {(formError || orderError) && (
-            <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
+            <div className="mt-3 bg-red-50 border border-red-200 text-red-700 text-xs px-3.5 py-2.5 rounded-xl">
               {formError || orderError}
             </div>
           )}
         </div>
 
-        <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 h-fit sticky top-[70px]">
-          <h3 className="text-sm font-semibold tracking-wide mb-4">ORDER SUMMARY</h3>
-          <div className="space-y-2 text-sm mb-6">
-            <div className="flex justify-between text-[#A1A1A1]">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 h-fit sticky top-[124px]">
+          <h3 className="text-sm font-bold text-slate-900 mb-4">Order Summary</h3>
+          <div className="space-y-2.5 text-sm mb-5">
+            {cart.map((c, i) => (
+              <div key={i} className="flex justify-between gap-3 text-[12.5px] text-slate-600">
+                <span className="truncate">
+                  {c.product.name} <span className="text-slate-400">× {c.qty}</span>
+                </span>
+                <span className="shrink-0 font-medium text-slate-800">
+                  ₹{(c.product.price * c.qty).toLocaleString('en-IN')}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-2.5 text-sm mb-5 border-t border-slate-100 pt-4">
+            <div className="flex justify-between text-slate-600">
               <span>Subtotal</span>
               <span>₹{subtotal.toLocaleString('en-IN')}</span>
             </div>
-            <div className="flex justify-between text-emerald-400">
-              <span>Discount ({coupon || '—'})</span>
-              <span>-₹{0}</span>
+            <div className="flex justify-between text-emerald-600">
+              <span>Discount {coupon ? `(${coupon})` : ''}</span>
+              <span>-₹0</span>
             </div>
-            <div className="flex justify-between text-[#A1A1A1]">
-              <span>Delivery</span>
-              <span>₹{delivery.toLocaleString('en-IN')}</span>
+            <div className="flex justify-between text-slate-600">
+              <span>Delivery charges</span>
+              <span className="font-semibold text-slate-900">₹{delivery.toLocaleString('en-IN')}</span>
             </div>
-            <div className="flex justify-between font-bold border-t border-[#1C1C1C] pt-3 mt-3">
+            <div className="flex justify-between font-extrabold text-slate-900 text-base border-t border-slate-100 pt-3 mt-3">
               <span>Total ({paymentMethod})</span>
               <span>₹{total.toLocaleString('en-IN')}</span>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
-              <Truck className="w-5 h-5 mx-auto text-[#C6A66B]" />
-              <div className="text-[11px] mt-1">Fast Dispatch</div>
+          <div className="grid grid-cols-3 gap-2.5 text-center">
+            <div className="bg-slate-50 border border-slate-100 rounded-xl py-3">
+              <Truck className="w-5 h-5 mx-auto text-rose-600" />
+              <div className="text-[10.5px] font-medium text-slate-600 mt-1">Fast Dispatch</div>
             </div>
-            <div className="bg-[#141414] border border-[#1C1C1C] py-3">
-              <RefreshCw className="w-5 h-5 mx-auto text-[#C6A66B]" />
-              <div className="text-[11px] mt-1">7-Day Return</div>
+            <div className="bg-slate-50 border border-slate-100 rounded-xl py-3">
+              <RefreshCw className="w-5 h-5 mx-auto text-rose-600" />
+              <div className="text-[10.5px] font-medium text-slate-600 mt-1">7-Day Return</div>
+            </div>
+            <div className="bg-slate-50 border border-slate-100 rounded-xl py-3">
+              <ShieldCheck className="w-5 h-5 mx-auto text-rose-600" />
+              <div className="text-[10.5px] font-medium text-slate-600 mt-1">Secure Order</div>
             </div>
           </div>
           <Link
             to="/cart"
-            className="mt-4 block border border-[#292929] text-center text-xs px-4 py-2 hover:bg-white hover:text-black"
+            className="mt-4 block border border-slate-200 rounded-xl text-center text-xs font-semibold text-slate-600 px-4 py-2.5 hover:bg-slate-50 transition-colors"
           >
             Back to Cart
           </Link>
