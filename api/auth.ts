@@ -30,6 +30,8 @@ import {
   otpMatches,
   generateOtp,
   sendOtpMessage,
+  emailConfigured,
+  smsConfigured,
   type NormalizedIdentifier
 } from './_otp.js'
 
@@ -125,11 +127,20 @@ async function handleRequestOtp(identifier: string) {
   }
   if (!user) return generic
 
+  /* If a customer enters their mobile number but no SMS provider is set up,
+     deliver the OTP to their registered email address instead of failing.
+     This lets a free email provider handle both email and mobile resets. */
+  let channel = ident.channel
+  const smsTarget = (user.phone || '').replace(/\D/g, '') || ident.value
+  let destination = ident.channel === 'email' ? user.email : smsTarget
+  if (ident.channel === 'sms' && !smsConfigured() && emailConfigured() && user.email) {
+    channel = 'email'
+    destination = user.email
+  }
+
   const otp = generateOtp()
   const otpHash = hashOtp(otp)
   const expiresAt = Date.now() + 10 * 60 * 1000
-  const smsTarget = (user.phone || '').replace(/\D/g, '') || ident.value
-  const destination = ident.channel === 'email' ? user.email : smsTarget
 
   if (pool) {
     await ensureResetTable()
@@ -137,26 +148,32 @@ async function handleRequestOtp(identifier: string) {
     await query(
       `INSERT INTO public.password_reset_otps (user_id, channel, destination, otp_hash, expires_at)
        VALUES ($1, $2, $3, $4, $5)`,
-      [user.id, ident.channel, destination, otpHash, new Date(expiresAt).toISOString()]
+      [user.id, channel, destination, otpHash, new Date(expiresAt).toISOString()]
     )
   } else {
-    localOtps.set(user.id, { channel: ident.channel, otpHash, expiresAt, attempts: 0 })
+    localOtps.set(user.id, { channel, otpHash, expiresAt, attempts: 0 })
   }
 
   try {
-    await sendOtpMessage(ident.channel, destination, otp)
+    await sendOtpMessage(channel, destination, otp)
+    const masked = maskDestination(channel, destination)
     return {
       ...generic,
-      destination: maskDestination(ident.channel, destination),
-      message: `OTP sent to ${maskDestination(ident.channel, destination)}. It is valid for 10 minutes.`
+      channel,
+      destination: masked,
+      message:
+        channel === 'email'
+          ? `OTP sent to your registered email ${masked}. It is valid for 10 minutes.`
+          : `OTP sent to ${masked}. It is valid for 10 minutes.`
     }
   } catch (err) {
     if (err instanceof OtpError && err.status === 503 && !isProduction()) {
       console.warn(`[api/auth] OTP provider not configured; dev OTP for ${user.email}: ${otp}`)
       return {
         ...generic,
+        channel,
         devOtp: otp,
-        message: `OTP delivery is not configured on this environment, so here is your development OTP for ${maskDestination(ident.channel, destination)}.`
+        message: `OTP delivery is not configured on this environment, so here is your development OTP for ${maskDestination(channel, destination)}.`
       }
     }
     if (pool) {
@@ -179,9 +196,9 @@ async function handleResetPassword(identifier: string, otp: string, newPassword:
     await ensureResetTable()
     const r = await query(
       `SELECT id, otp_hash, attempts, expires_at FROM public.password_reset_otps
-       WHERE user_id = $1 AND channel = $2 AND used_at IS NULL
+       WHERE user_id = $1 AND used_at IS NULL
        ORDER BY created_at DESC LIMIT 1`,
-      [user.id, ident.channel]
+      [user.id]
     )
     const row = r.rows[0] as
       | { id: string; otp_hash: string; attempts: number; expires_at: string }
@@ -215,7 +232,7 @@ async function handleResetPassword(identifier: string, otp: string, newPassword:
     }
   } else {
     const entry = localOtps.get(user.id)
-    if (!entry || entry.channel !== ident.channel) {
+    if (!entry) {
       throw new OtpError(400, 'Invalid or expired OTP. Request a new one.')
     }
     if (entry.attempts >= 5) {

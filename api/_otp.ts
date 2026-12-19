@@ -2,7 +2,8 @@
  * Password-reset OTP helpers shared by the auth handler.
  *
  * Delivery providers are configured entirely through environment variables:
- *  - Email: RESEND_API_KEY (+ optional RESEND_FROM)
+ *  - Email: BREVO_API_KEY + BREVO_FROM (free plan, verified sender; no domain
+ *    required) OR RESEND_API_KEY (+ optional RESEND_FROM)
  *  - SMS (India): FAST2SMS_API_KEY  OR  Twilio: TWILIO_ACCOUNT_SID,
  *    TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
  *
@@ -73,7 +74,15 @@ function resendConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY)
 }
 
-function smsConfigured(): boolean {
+function brevoConfigured(): boolean {
+  return Boolean(process.env.BREVO_API_KEY && process.env.BREVO_FROM)
+}
+
+export function emailConfigured(): boolean {
+  return resendConfigured() || brevoConfigured()
+}
+
+export function smsConfigured(): boolean {
   return Boolean(
     process.env.FAST2SMS_API_KEY ||
       (process.env.TWILIO_ACCOUNT_SID &&
@@ -83,40 +92,83 @@ function smsConfigured(): boolean {
 }
 
 export function otpProviderName(channel: OtpChannel): string | null {
-  if (channel === 'email') return resendConfigured() ? 'resend' : null
+  if (channel === 'email') {
+    if (resendConfigured()) return 'resend'
+    return brevoConfigured() ? 'brevo' : null
+  }
   if (process.env.FAST2SMS_API_KEY) return 'fast2sms'
   if (smsConfigured()) return 'twilio'
   return null
 }
 
+interface Sender {
+  name: string
+  email: string
+}
+
+function parseSender(raw: string, fallbackName: string): Sender {
+  const match = raw.match(/^\s*(.*?)\s*<([^<>]+)>\s*$/)
+  if (match) {
+    return { name: match[1] || fallbackName, email: match[2].trim() }
+  }
+  return { name: fallbackName, email: raw.trim() }
+}
+
 async function sendEmailOtp(email: string, otp: string): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY
-  if (!apiKey) {
-    throw new OtpError(
-      503,
-      'Email OTP delivery is not configured. Ask the store admin to set RESEND_API_KEY, or reset using your mobile number.'
-    )
-  }
-  const from = process.env.RESEND_FROM || 'First Look Menswear <onboarding@resend.dev>'
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      from,
-      to: [email],
-      subject: `${otp} is your First Look Menswear password reset OTP`,
-      text: `Your First Look Menswear password reset OTP is ${otp}. It is valid for 10 minutes. Do not share this code with anyone.`,
-      html: `<div style="font-family:Arial,sans-serif;color:#111"><h2 style="margin:0 0 8px">First Look Menswear</h2><p>Your password reset OTP is:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;margin:12px 0">${otp}</p><p>This code is valid for 10 minutes. If you did not request a reset, you can ignore this email.</p></div>`
+  const subject = `${otp} is your First Look Menswear password reset OTP`
+  const text = `Your First Look Menswear password reset OTP is ${otp}. It is valid for 10 minutes. Do not share this code with anyone.`
+  const html = `<div style="font-family:Arial,sans-serif;color:#111"><h2 style="margin:0 0 8px">First Look Menswear</h2><p>Your password reset OTP is:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;margin:12px 0">${otp}</p><p>This code is valid for 10 minutes. If you did not request a reset, you can ignore this email.</p></div>`
+
+  const resendKey = process.env.RESEND_API_KEY
+  if (resendKey) {
+    const from = process.env.RESEND_FROM || 'First Look Menswear <onboarding@resend.dev>'
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ from, to: [email], subject, text, html })
     })
-  })
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '')
-    console.error('[api/otp] Resend failed:', res.status, detail.slice(0, 300))
-    throw new OtpError(502, 'Could not send the email OTP right now. Please try again.')
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '')
+      console.error('[api/otp] Resend failed:', res.status, detail.slice(0, 300))
+      throw new OtpError(502, 'Could not send the email OTP right now. Please try again.')
+    }
+    return
   }
+
+  const brevoKey = process.env.BREVO_API_KEY
+  const brevoFrom = process.env.BREVO_FROM
+  if (brevoKey && brevoFrom) {
+    const sender = parseSender(brevoFrom, 'First Look Menswear')
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': brevoKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({
+        sender,
+        to: [{ email }],
+        subject,
+        textContent: text,
+        htmlContent: html
+      })
+    })
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '')
+      console.error('[api/otp] Brevo failed:', res.status, detail.slice(0, 300))
+      throw new OtpError(502, 'Could not send the email OTP right now. Please try again.')
+    }
+    return
+  }
+
+  throw new OtpError(
+    503,
+    'Email OTP delivery is not configured. Ask the store admin to set BREVO_API_KEY + BREVO_FROM (free), or reset using your mobile number.'
+  )
 }
 
 async function sendSmsOtp(phoneDigits: string, otp: string): Promise<void> {
@@ -171,7 +223,7 @@ async function sendSmsOtp(phoneDigits: string, otp: string): Promise<void> {
 
   throw new OtpError(
     503,
-    'Mobile OTP delivery is not configured. Ask the store admin to set FAST2SMS_API_KEY or Twilio credentials, or reset using your email.'
+    'SMS OTP delivery is not configured. Ask the store admin to set FAST2SMS_API_KEY or Twilio credentials, or reset using your email address.'
   )
 }
 
