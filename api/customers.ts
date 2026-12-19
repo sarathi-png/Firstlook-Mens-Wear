@@ -11,7 +11,7 @@ import {
   clientIp,
   type ApiRequest
 } from './_utils.js'
-import { pool, query } from './db.js'
+import { pool, query } from './_db.js'
 
 export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
   if (handleCorsPreflight(req, res)) return

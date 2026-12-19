@@ -29,7 +29,7 @@ import {
   requireAdmin,
   type ApiRequest
 } from './_utils.js'
-import { pool, query } from './db.js'
+import { pool, query } from './_db.js'
 
 type Period = 'weekly' | 'monthly'
 type TierKey = 'top5' | 'top10'

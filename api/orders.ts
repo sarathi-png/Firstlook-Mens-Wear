@@ -15,12 +15,12 @@ import {
 } from './_utils.js'
 import { clientIp } from './_utils.js'
 
-import { pool, query, getClient } from './db.js'
+import { pool, query, getClient } from './_db.js'
 
 const neonConfigured = () => Boolean(pool)
 
 /* In-memory fallback store (used when Neon is not configured).
-   In production, replace with Neon queries using the pool in api/db.ts. */
+   In production, replace with Neon queries using the pool in api/_db.ts. */
 const orders: Array<{
   id: string
   order_code: string

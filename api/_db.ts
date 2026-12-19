@@ -36,7 +36,7 @@ export const pool = connectionString
 
 /* Prevent an idle-client error from crashing the serverless function. */
 pool?.on('error', (err) => {
-  console.error('[api/db] idle client error:', err.message)
+  console.error('[api/_db] idle client error:', err.message)
 })
 
 export async function query(

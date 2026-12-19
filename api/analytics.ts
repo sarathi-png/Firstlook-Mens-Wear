@@ -14,7 +14,7 @@ import {
   type ApiRequest
 } from './_utils.js'
 import { clientIp } from './_utils.js'
-import { pool, query } from './db.js'
+import { pool, query } from './_db.js'
 
 const neonConfigured = () => Boolean(pool)
 

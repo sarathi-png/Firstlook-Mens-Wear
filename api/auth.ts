@@ -21,7 +21,7 @@ import {
   type ApiRequest
 } from './_utils.js'
 import { clientIp } from './_utils.js'
-import { pool, query, getClient } from './db.js'
+import { pool, query, getClient } from './_db.js'
 import {
   OtpError,
   normalizeIdentifier,
