@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
+import { z } from 'zod'
 import {
   sendJson,
   validateBody,
@@ -169,6 +170,11 @@ export default async function productsHandler(
   }
 
   const url = new URL(req.url || '/', 'http://localhost')
+
+  if (url.searchParams.get('resource') === 'highlights') {
+    await handleHighlights(req, res)
+    return
+  }
 
   if (req.method === 'GET') {
     const featured =
@@ -432,6 +438,149 @@ export default async function productsHandler(
       sendDbError(res, err)
       return
     }
+  }
+
+  sendJson(res, 405, { error: 'Method not allowed' })
+}
+
+/* =========================================================================
+   STORE HIGHLIGHTS (trust strip cards on the home page)
+   Stored in public.site_settings under key 'store_highlights' so we don't
+   add another serverless function beyond the Vercel Hobby 12-function limit.
+   ========================================================================= */
+const HIGHLIGHT_ICONS = [
+  'truck',
+  'banknote',
+  'refresh',
+  'shield',
+  'badge',
+  'sparkles',
+  'star',
+  'award',
+  'clock',
+  'headphones',
+  'lock',
+  'gift',
+  'tag',
+  'heart',
+  'zap',
+  'package'
+] as const
+
+const HighlightItemSchema = z.object({
+  id: z.string().min(1).max(80),
+  icon: z.enum(HIGHLIGHT_ICONS),
+  title: z.string().trim().min(1).max(60),
+  desc: z.string().trim().min(1).max(120)
+})
+
+const HighlightsPayloadSchema = z.object({
+  highlights: z.array(HighlightItemSchema).max(12)
+})
+
+type HighlightItem = z.infer<typeof HighlightItemSchema>
+
+const DEFAULT_HIGHLIGHTS: HighlightItem[] = [
+  { id: 'fast-dispatch', icon: 'truck', title: 'Fast Dispatch', desc: 'Quick delivery across India' },
+  { id: 'cod', icon: 'banknote', title: 'Cash on Delivery', desc: 'Pay when your order arrives' },
+  { id: 'easy-returns', icon: 'refresh', title: '7-Day Easy Returns', desc: 'Simple, no-stress returns' },
+  { id: 'quality-assured', icon: 'shield', title: 'Quality Assured', desc: 'Handpicked fabrics & fits' }
+]
+
+const HIGHLIGHTS_KEY = 'store_highlights'
+let memoryHighlights: HighlightItem[] | null = null
+
+async function ensureSiteSettingsTable(): Promise<void> {
+  await query(
+    `CREATE TABLE IF NOT EXISTS public.site_settings (
+       key text primary key,
+       value jsonb not null default '[]'::jsonb,
+       updated_at timestamptz default now()
+     )`
+  )
+}
+
+async function handleHighlights(req: ApiRequest, res: ServerResponse): Promise<void> {
+  if (req.method === 'GET') {
+    if (neonConfigured()) {
+      try {
+        const dbRes = await query(
+          'SELECT value FROM public.site_settings WHERE key = $1 LIMIT 1',
+          [HIGHLIGHTS_KEY]
+        )
+        if (!dbRes.rowCount) {
+          sendJson(res, 200, { highlights: DEFAULT_HIGHLIGHTS, customized: false, storage: 'neon' })
+          return
+        }
+        const raw = dbRes.rows[0]?.value
+        const parsed = z.array(HighlightItemSchema).safeParse(raw)
+        if (parsed.success) {
+          sendJson(res, 200, { highlights: parsed.data, customized: true, storage: 'neon' })
+          return
+        }
+        sendJson(res, 200, { highlights: DEFAULT_HIGHLIGHTS, customized: false, storage: 'neon' })
+        return
+      } catch (err) {
+        if (dbErrorCode(err) === '42P01') {
+          sendJson(res, 200, { highlights: DEFAULT_HIGHLIGHTS, customized: false, storage: 'neon' })
+          return
+        }
+        console.error('[api/products?resource=highlights] GET failed:', err)
+      }
+    }
+    sendJson(res, 200, {
+      highlights: memoryHighlights ?? DEFAULT_HIGHLIGHTS,
+      customized: memoryHighlights !== null,
+      storage: 'memory'
+    })
+    return
+  }
+
+  if (req.method === 'PUT') {
+    const admin = requireAdmin(req)
+    if (!admin.ok) {
+      const err = admin as { ok: false; status: number; error: string }
+      sendJson(res, err.status, { error: err.error })
+      return
+    }
+    const validation = await validateBody(req, HighlightsPayloadSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const items = validation.data.highlights
+    if (neonConfigured()) {
+      try {
+        const upsert = () =>
+          query(
+            `INSERT INTO public.site_settings (key, value, updated_at)
+             VALUES ($1, $2::jsonb, now())
+             ON CONFLICT (key)
+             DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+            [HIGHLIGHTS_KEY, JSON.stringify(items)]
+          )
+        try {
+          await upsert()
+        } catch (err) {
+          if (dbErrorCode(err) === '42P01') {
+            await ensureSiteSettingsTable()
+            await upsert()
+          } else {
+            throw err
+          }
+        }
+        sendJson(res, 200, { highlights: items, storage: 'neon' })
+        return
+      } catch (err) {
+        console.error('[api/products?resource=highlights] PUT failed:', err)
+        sendJson(res, 502, { error: 'Database unavailable. Could not save highlight cards.' })
+        return
+      }
+    }
+    memoryHighlights = items
+    sendJson(res, 200, { highlights: items, storage: 'memory' })
+    return
   }
 
   sendJson(res, 405, { error: 'Method not allowed' })

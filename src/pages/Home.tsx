@@ -10,14 +10,12 @@ import { Link } from 'react-router-dom'
 import {
   ArrowRight,
   BadgeCheck,
-  Banknote,
-  RefreshCw,
-  ShieldCheck,
   Sparkles,
-  Truck,
   TrendingUp
 } from 'lucide-react'
 import { useProducts } from '@/hooks/useProducts'
+import { useStoreHighlights } from '@/hooks/useStoreHighlights'
+import { getHighlightIcon } from '@/lib/highlights'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
 import { ProductCard } from '@/components/ProductCard'
@@ -47,15 +45,9 @@ const CATEGORY_CARDS = [
   }
 ]
 
-const TRUST_ITEMS = [
-  { icon: Truck, title: 'Fast Dispatch', desc: 'Quick delivery across India' },
-  { icon: Banknote, title: 'Cash on Delivery', desc: 'Pay when your order arrives' },
-  { icon: RefreshCw, title: '7-Day Easy Returns', desc: 'Simple, no-stress returns' },
-  { icon: ShieldCheck, title: 'Quality Assured', desc: 'Handpicked fabrics & fits' }
-]
-
 export default function Home() {
   const { products, loading } = useProducts()
+  const { highlights } = useStoreHighlights()
   const { add } = useCart()
   const { showToast } = useToast()
 
@@ -94,7 +86,7 @@ export default function Home() {
     <div className="bg-[#F4F5F7] dark:bg-[#0b0e14]">
       {/* Hero */}
       <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-5 md:pt-7">
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0b0f1a] via-[#151b2b] to-[#3b0d1a] text-white">
+        <div className="relative isolate overflow-hidden rounded-3xl bg-gradient-to-br from-[#0b0f1a] via-[#151b2b] to-[#3b0d1a] text-white">
           <div className="absolute inset-0 opacity-25 bg-[radial-gradient(circle_at_80%_20%,#fb7185,transparent_55%)]" />
           <div className="absolute -left-24 bottom-0 h-72 w-72 rounded-full bg-rose-500/10 blur-3xl" aria-hidden="true" />
           <div className="relative grid lg:grid-cols-[1.02fr_0.98fr] gap-6 lg:gap-8 items-center p-6 sm:p-9 lg:p-12">
@@ -137,7 +129,7 @@ export default function Home() {
                 </span>
               </div>
             </div>
-            <div className="relative w-full min-w-0">
+            <div className="relative z-0 w-full min-w-0">
               <HeroCardStack products={heroProducts} loading={loading} />
             </div>
           </div>
@@ -178,24 +170,26 @@ export default function Home() {
       </section>
 
       {/* Trust strip */}
-      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-10">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {TRUST_ITEMS.map((item) => {
-            const Icon = item.icon
-            return (
-              <div key={item.title} className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                  <Icon className="w-5 h-5" />
+      {highlights.length > 0 && (
+        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-10">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {highlights.map((item) => {
+              const Icon = getHighlightIcon(item.icon)
+              return (
+                <div key={item.id} className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-bold text-slate-900 truncate">{item.title}</div>
+                    <div className="text-[11px] text-slate-500">{item.desc}</div>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-[13px] font-bold text-slate-900">{item.title}</div>
-                  <div className="text-[11px] text-slate-500">{item.desc}</div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </section>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Featured products */}
       <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">

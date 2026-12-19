@@ -74,7 +74,7 @@ export function HeroCardStack({ products, loading = false }: HeroCardStackProps)
 
   if (count === 0) {
     return (
-      <div className="relative flex h-[360px] w-full items-center justify-center sm:h-[420px] lg:h-[470px]">
+      <div className="relative isolate z-0 flex h-[360px] w-full items-center justify-center sm:h-[420px] lg:h-[470px]">
         {loading ? (
           <div className="relative flex h-full w-full items-center justify-center" aria-hidden="true">
             {[2, 1, 0].map((depth) => (
@@ -116,7 +116,7 @@ export function HeroCardStack({ products, loading = false }: HeroCardStackProps)
 
   return (
     <div
-      className="relative flex h-[370px] w-full select-none items-center justify-center sm:h-[430px] lg:h-[490px]"
+      className="relative isolate z-0 flex h-[370px] w-full select-none items-center justify-center sm:h-[430px] lg:h-[490px]"
       onPointerEnter={(e) => {
         if (e.pointerType === 'mouse') setPaused(true)
       }}

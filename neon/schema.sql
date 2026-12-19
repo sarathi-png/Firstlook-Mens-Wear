@@ -164,6 +164,15 @@ create table public.analytics_events (
 );
 
 -- ------------------------------------------------------------
+-- Site settings (storefront highlight cards, etc.)
+-- ------------------------------------------------------------
+create table if not exists public.site_settings (
+  key text primary key,
+  value jsonb not null default '[]'::jsonb,
+  updated_at timestamptz default now()
+);
+
+-- ------------------------------------------------------------
 -- Admin audit log
 -- ------------------------------------------------------------
 create table public.audit_logs (

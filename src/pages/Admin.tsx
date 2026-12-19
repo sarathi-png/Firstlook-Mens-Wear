@@ -47,6 +47,16 @@ import { detectImageColor, fileToOptimizedImage } from '@/lib/imageUpload'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
 import {
+  DEFAULT_HIGHLIGHTS,
+  HIGHLIGHT_ICON_OPTIONS,
+  fetchStoreHighlights,
+  getCachedHighlights,
+  getHighlightIcon,
+  saveStoreHighlights,
+  type HighlightIconKey,
+  type StoreHighlight
+} from '@/lib/highlights'
+import {
   LayoutDashboard,
   Package,
   Boxes,
@@ -2847,7 +2857,7 @@ function AdminSettings() {
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">SETTINGS</h1>
-      <p className="text-xs text-[#A1A1A1] mt-1">Store branding configuration</p>
+      <p className="text-xs text-[#A1A1A1] mt-1">Store branding and homepage highlight cards</p>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-4 max-w-[640px] space-y-4">
         <div>
           <div className="text-[11px] text-[#A1A1A1] mb-2">Logo Image (landing header, navbar & footer)</div>
@@ -2919,14 +2929,233 @@ function AdminSettings() {
           </div>
           <p className="text-[10px] text-[#A1A1A1]/70 mt-3 leading-relaxed">
             The logo preference is stored in this browser (localStorage) because the current API has no
-            persistent settings table. Store email, WhatsApp number, admin credentials and payment keys
+            persistent logo column. Store email, WhatsApp number, admin credentials and payment keys
             are configured through Vercel environment variables, not in the admin UI.
           </p>
         </div>
       </div>
+
+      <AdminHighlightsManager />
     </div>
   )
 }
 
-// Keep Trash2 referenced for future remove-image affordance if needed.
-void Trash2
+function makeHighlightId(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  const suffix = Math.random().toString(36).slice(2, 7)
+  return `${slug || 'highlight'}-${suffix}`
+}
+
+function AdminHighlightsManager() {
+  const [items, setItems] = useState<StoreHighlight[]>(() => getCachedHighlights())
+  const [loadingList, setLoadingList] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [title, setTitle] = useState('')
+  const [desc, setDesc] = useState('')
+  const [icon, setIcon] = useState<HighlightIconKey>('sparkles')
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    fetchStoreHighlights()
+      .then((res) => {
+        if (active) setItems(res.highlights)
+      })
+      .finally(() => {
+        if (active) setLoadingList(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const persist = async (next: StoreHighlight[], successPrefix: string) => {
+    setErrorMsg(null)
+    setStatusMsg(null)
+    setSaving(true)
+    try {
+      const res = await saveStoreHighlights(next)
+      setItems(res.highlights)
+      const where =
+        res.storage === 'neon'
+          ? 'saved to database for all visitors.'
+          : res.storage === 'memory'
+            ? 'saved in server memory (Neon not configured).'
+            : 'saved in this browser (localStorage fallback).'
+      setStatusMsg(`${successPrefix} — ${where}`)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not save highlight cards')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const cleanTitle = title.trim()
+    const cleanDesc = desc.trim()
+    if (!cleanTitle || !cleanDesc) {
+      setErrorMsg('Please enter both a title and a short description.')
+      return
+    }
+    if (items.length >= 12) {
+      setErrorMsg('You can show at most 12 highlight cards.')
+      return
+    }
+    const next: StoreHighlight[] = [
+      ...items,
+      { id: makeHighlightId(cleanTitle), icon, title: cleanTitle, desc: cleanDesc }
+    ]
+    await persist(next, `Added "${cleanTitle}"`)
+    setTitle('')
+    setDesc('')
+  }
+
+  const handleRemove = async (target: StoreHighlight) => {
+    const next = items.filter((item) => item.id !== target.id)
+    await persist(next, `Removed "${target.title}"`)
+  }
+
+  const handleReset = async () => {
+    await persist(DEFAULT_HIGHLIGHTS, 'Reset to default highlight cards')
+  }
+
+  return (
+    <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-5 max-w-[760px] space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Homepage Highlight Cards</h2>
+          <p className="text-[11px] text-[#A1A1A1] mt-0.5">
+            Controls the trust strip shown below “Find your fit” on the home page ({items.length}/12).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleReset}
+          disabled={saving}
+          className="inline-flex items-center gap-1.5 border border-[#292929] px-3 py-1.5 text-[11px] text-[#A1A1A1] hover:text-white hover:border-[#C6A66B] disabled:opacity-50"
+        >
+          <RefreshCw className="w-3 h-3" /> Reset Defaults
+        </button>
+      </div>
+
+      {/* Existing cards */}
+      {loadingList ? (
+        <div className="text-xs text-[#A1A1A1] py-3">Loading highlight cards…</div>
+      ) : items.length === 0 ? (
+        <div className="border border-dashed border-[#292929] rounded p-4 text-xs text-[#A1A1A1] text-center">
+          No highlight cards configured — this section is currently hidden on the home page. Add one below.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {items.map((item) => {
+            const Icon = getHighlightIcon(item.icon)
+            return (
+              <div
+                key={item.id}
+                className="flex items-center gap-3 bg-[#141414] border border-[#292929] rounded-lg px-3 py-2.5"
+              >
+                <div className="w-9 h-9 rounded-lg bg-[#C6A66B]/15 text-[#E4C284] flex items-center justify-center shrink-0">
+                  <Icon className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white truncate">{item.title}</div>
+                  <div className="text-[11px] text-[#A1A1A1] truncate">{item.desc}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRemove(item)}
+                  disabled={saving}
+                  aria-label={`Remove ${item.title}`}
+                  title={`Remove ${item.title}`}
+                  className="p-1.5 rounded text-[#A1A1A1] hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40 shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Add new card */}
+      <form onSubmit={handleAdd} className="border-t border-[#1C1C1C] pt-4 space-y-3">
+        <div className="text-[11px] font-medium text-[#E4C284] uppercase tracking-wider">
+          Add Highlight Card
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="hl-title" className="block text-[11px] text-[#A1A1A1] mb-1">
+              Title
+            </label>
+            <input
+              id="hl-title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              maxLength={60}
+              placeholder="e.g. Express Delivery"
+              className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs text-white outline-none focus:border-[#C6A66B]"
+            />
+          </div>
+          <div>
+            <label htmlFor="hl-desc" className="block text-[11px] text-[#A1A1A1] mb-1">
+              Short Description
+            </label>
+            <input
+              id="hl-desc"
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              maxLength={120}
+              placeholder="e.g. Dispatched within 24 hours"
+              className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs text-white outline-none focus:border-[#C6A66B]"
+            />
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] text-[#A1A1A1] mb-1.5">Icon</div>
+          <div className="flex flex-wrap gap-1.5">
+            {HIGHLIGHT_ICON_OPTIONS.map((opt) => {
+              const Icon = getHighlightIcon(opt.key)
+              const selected = icon === opt.key
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setIcon(opt.key)}
+                  title={opt.label}
+                  aria-label={opt.label}
+                  aria-pressed={selected}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[11px] transition-colors ${
+                    selected
+                      ? 'bg-[#C6A66B] text-black border-[#C6A66B] font-semibold'
+                      : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:text-white hover:border-[#444]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{opt.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        {errorMsg && <div className="text-xs text-red-400">{errorMsg}</div>}
+        {statusMsg && <div className="text-xs text-emerald-400">{statusMsg}</div>}
+        <div className="pt-1">
+          <button
+            type="submit"
+            disabled={saving || items.length >= 12}
+            className="inline-flex items-center gap-1.5 bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {saving ? 'Saving…' : 'Add Highlight Card'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
