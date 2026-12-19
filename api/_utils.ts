@@ -196,6 +196,7 @@ export const ProductSchema = z.object({
   stock: z.number().int().nonnegative().default(0),
   flags: z.array(z.string()).default([]),
   sizes: z.array(z.string().min(1)).default(['S', 'M', 'L', 'XL']),
+  sizeStock: z.record(z.string(), z.number().int().nonnegative()).optional(),
   imageUrl: ImageRefSchema.nullable().optional(),
   images: z.array(ImageRefSchema).default([]),
   model3dUrl: z.string().url().nullable().optional(),

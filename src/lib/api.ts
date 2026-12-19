@@ -40,6 +40,7 @@ export interface Product {
   colorVariants?: Array<{ id: string; name: string; color: string; image: string; stock: number }>
   stock: number
   sizes: string[]
+  sizeStock?: Record<string, number>
   flags: string[]
   description: string
   sold?: number

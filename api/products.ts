@@ -43,6 +43,38 @@ function sendDbError(res: ServerResponse, err: unknown): void {
   sendJson(res, 502, { error: 'Database unavailable. Please try again.' })
 }
 
+function mapSizeStock(variants: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!Array.isArray(variants)) return out
+  for (const v of variants) {
+    const rec = v as { size?: unknown; stock?: unknown }
+    if (rec && typeof rec.size === 'string') out[rec.size] = Number(rec.stock ?? 0)
+  }
+  return out
+}
+
+/** Keeps public.product_variants (stock per size) in sync with the product form. */
+async function saveSizeStock(productId: string, sizeStock: Record<string, number>): Promise<void> {
+  const entries = Object.entries(sizeStock).filter(([size]) => size.trim().length > 0)
+  for (const [size, stock] of entries) {
+    await query(
+      `INSERT INTO public.product_variants (product_id, size, stock)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (product_id, size)
+       DO UPDATE SET stock = EXCLUDED.stock, updated_at = now()`,
+      [productId, size, Math.max(0, Math.trunc(Number(stock) || 0))]
+    )
+  }
+  if (entries.length > 0) {
+    await query(
+      'DELETE FROM public.product_variants WHERE product_id = $1 AND NOT (size = ANY($2::text[]))',
+      [productId, entries.map(([size]) => size)]
+    )
+  } else {
+    await query('DELETE FROM public.product_variants WHERE product_id = $1', [productId])
+  }
+}
+
 function mapProductRow(row: DbRow): Record<string, unknown> {
   return {
     id: row.id,
@@ -70,6 +102,7 @@ function mapProductRow(row: DbRow): Record<string, unknown> {
     isTrending: row.is_trending,
     sold: Number(row.sold ?? 0),
     createdAt: row.created_at,
+    sizeStock: mapSizeStock(row.product_variants),
     product_variants: Array.isArray(row.product_variants) ? row.product_variants : []
   }
 }
@@ -240,11 +273,17 @@ export default async function productsHandler(
         sendJson(res, 404, { error: 'Product not found' })
         return
       }
+      if (body.sizeStock !== undefined) {
+        await saveSizeStock(id, body.sizeStock)
+      }
       const full = await query(
-        `SELECT p.*, c.name AS category_name
+        `SELECT p.*, c.name AS category_name,
+                COALESCE(json_agg(v.*) FILTER (WHERE v.id IS NOT NULL), '[]') AS product_variants
          FROM public.products p
          LEFT JOIN public.categories c ON c.id = p.category_id
-         WHERE p.id = $1`,
+         LEFT JOIN public.product_variants v ON v.product_id = p.id
+         WHERE p.id = $1
+         GROUP BY p.id, c.name`,
         [id]
       )
       sendJson(res, 200, {
@@ -321,9 +360,14 @@ export default async function productsHandler(
           body.isTrending
         ]
       )
+      const inserted = dbRes.rows[0] as DbRow
+      if (body.sizeStock !== undefined && inserted?.id) {
+        await saveSizeStock(String(inserted.id), body.sizeStock)
+      }
       const product = mapProductRow({
-        ...(dbRes.rows[0] as DbRow),
-        category_name: body.category ?? null
+        ...inserted,
+        category_name: body.category ?? null,
+        product_variants: Object.entries(body.sizeStock ?? {}).map(([size, stock]) => ({ size, stock }))
       })
       const response = { product, storage: 'neon' }
       const bodyStr = JSON.stringify(response)
@@ -411,10 +455,33 @@ export async function contactHandler(
 /* =========================================================================
    HEALTH
    ========================================================================= */
-export function healthHandler(_req: ApiRequest, res: ServerResponse): void {
+export async function healthHandler(_req: ApiRequest, res: ServerResponse): Promise<void> {
+  let database: { connected: boolean; error?: string } = {
+    connected: false,
+    error: 'DATABASE_URL is not configured'
+  }
+  if (pool) {
+    try {
+      await query('SELECT 1')
+      database = { connected: true }
+    } catch (err) {
+      database = {
+        connected: false,
+        error: err instanceof Error ? err.message : 'Database connection failed'
+      }
+    }
+  }
   sendJson(res, 200, {
     status: 'ok',
     service: 'firstlook-menswear-api',
+    storage: pool ? (database.connected ? 'neon' : 'neon-unreachable') : 'memory',
+    database,
+    env: {
+      DATABASE_URL: Boolean(process.env.DATABASE_URL),
+      AUTH_SECRET: Boolean(process.env.AUTH_SECRET),
+      ADMIN_EMAIL: Boolean(process.env.ADMIN_EMAIL),
+      ADMIN_PASSWORD: Boolean(process.env.ADMIN_PASSWORD)
+    },
     timestamp: new Date().toISOString()
   })
 }

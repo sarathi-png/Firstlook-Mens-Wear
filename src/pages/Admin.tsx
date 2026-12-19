@@ -29,10 +29,12 @@ import {
 import {
   CATEGORY_OPTIONS,
   buildProductSlug,
+  generateCouponCode,
   getProductCategories,
+  mergeCategoryOptions,
   normalizeCategory
 } from '@/lib/catalog'
-import { fileToOptimizedImage } from '@/lib/imageUpload'
+import { detectImageColor, fileToOptimizedImage } from '@/lib/imageUpload'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
 import {
@@ -54,7 +56,10 @@ import {
   Trash2,
   Minus,
   Check,
-  Edit
+  Edit,
+  X,
+  RefreshCw,
+  Palette
 } from 'lucide-react'
 
 type AdminView =
@@ -581,27 +586,83 @@ function AdminAddProduct({
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [saveStatus, setSaveStatus] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [sizeStock, setSizeStock] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {}
+    for (const [size, qty] of Object.entries(editing?.sizeStock ?? {})) out[size] = String(qty)
+    return out
+  })
+  const [colorHex, setColorHex] = useState<string | null>(null)
+  const [detectingColor, setDetectingColor] = useState(false)
+  const [liveCategories, setLiveCategories] = useState<string[]>([...CATEGORY_OPTIONS])
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  // Category list comes from the Categories admin (so newly added categories,
+  // e.g. "Leather Jackets", appear in the product form immediately).
+  useEffect(() => {
+    let cancelled = false
+    fetchCategories()
+      .then((data) => {
+        if (!cancelled) setLiveCategories(mergeCategoryOptions(data.categories ?? []))
+      })
+      .catch(() => {
+        /* keep the built-in fallback list when the API is unreachable */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const categoryOptions = useMemo(() => {
-    const options: string[] = [...CATEGORY_OPTIONS]
+    const options: string[] = [...liveCategories]
     if (editing?.category && editing.category !== 'Uncategorised' && !options.includes(editing.category)) {
       options.push(editing.category)
     }
+    if (!options.includes(form.category)) options.push(form.category)
     return options
-  }, [editing])
+  }, [editing, liveCategories, form.category])
+
+  const selectedSizeStock = useMemo(() => {
+    const entries: Array<[string, number]> = []
+    for (const size of form.sizes) {
+      const raw = sizeStock[size]
+      if (raw === undefined || raw.trim() === '') continue
+      const n = Number(raw)
+      if (Number.isFinite(n) && n >= 0) entries.push([size, Math.trunc(n)])
+    }
+    return entries
+  }, [form.sizes, sizeStock])
+
+  const hasSizeStock = selectedSizeStock.length > 0
 
   const updateField = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
   const toggleSize = (size: string) => {
+    const removing = form.sizes.includes(size)
     setForm((prev) => ({
       ...prev,
-      sizes: prev.sizes.includes(size)
-        ? prev.sizes.filter((s) => s !== size)
-        : [...prev.sizes, size]
+      sizes: removing ? prev.sizes.filter((s) => s !== size) : [...prev.sizes, size]
     }))
+    setSizeStock((prev) => {
+      const next = { ...prev }
+      if (removing) delete next[size]
+      else if (next[size] === undefined) next[size] = ''
+      return next
+    })
+  }
+
+  const runColorDetection = async (src: string): Promise<void> => {
+    setDetectingColor(true)
+    try {
+      const detected = await detectImageColor(src)
+      setColorHex(detected.hex)
+      updateField('color', detected.name)
+    } catch {
+      /* leave the colour untouched if the image cannot be sampled (e.g. CORS) */
+    } finally {
+      setDetectingColor(false)
+    }
   }
 
   const toggleFlag = (flag: string) => {
@@ -620,6 +681,7 @@ function AdminAddProduct({
     try {
       const dataUrl = await fileToOptimizedImage(file)
       updateField('imageUrl', dataUrl)
+      await runColorDetection(dataUrl)
     } catch (err) {
       setSaveStatus({
         ok: false,
@@ -636,7 +698,10 @@ function AdminAddProduct({
     const name = form.name.trim()
     const sku = form.sku.trim()
     const price = Number(form.price)
-    const stock = Number(form.stock || 0)
+    const sizeStockMap: Record<string, number> = Object.fromEntries(selectedSizeStock)
+    const stock = hasSizeStock
+      ? selectedSizeStock.reduce((sum, [, qty]) => sum + qty, 0)
+      : Number(form.stock || 0)
     const originalPrice = form.originalPrice.trim() ? Number(form.originalPrice) : null
 
     if (!name) {
@@ -676,9 +741,10 @@ function AdminAddProduct({
         basePrice: price,
         originalPrice,
         stock,
+        sizeStock: hasSizeStock || editing ? sizeStockMap : undefined,
         flags: form.flags,
         sizes: form.sizes,
-        imageUrl: form.imageUrl.trim() || undefined,
+        imageUrl: form.imageUrl.trim() || null,
         images: form.imageUrl.trim() ? [form.imageUrl.trim()] : [],
         isActive: true,
         isFeatured: form.flags.includes('Featured'),
@@ -835,29 +901,52 @@ function AdminAddProduct({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="product-stock" className="text-[11px] text-[#A1A1A1]">
-                    Stock Quantity
+                    Total Stock Quantity
                   </label>
                   <input
                     id="product-stock"
                     type="number"
                     min={0}
-                    value={form.stock}
+                    value={hasSizeStock ? String(selectedSizeStock.reduce((sum, [, qty]) => sum + qty, 0)) : form.stock}
                     onChange={(e) => updateField('stock', e.target.value)}
+                    readOnly={hasSizeStock}
                     placeholder="18"
-                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
+                    className={`w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B] ${
+                      hasSizeStock ? 'text-[#A1A1A1] cursor-not-allowed' : ''
+                    }`}
                   />
+                  {hasSizeStock && (
+                    <span className="text-[10px] text-[#C6A66B]">Calculated automatically from per-size stock below.</span>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="product-color" className="text-[11px] text-[#A1A1A1]">
-                    Colour
-                  </label>
-                  <input
-                    id="product-color"
-                    value={form.color}
-                    onChange={(e) => updateField('color', e.target.value)}
-                    placeholder="Obsidian Charcoal"
-                    className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
-                  />
+                  <span className="text-[11px] text-[#A1A1A1] flex items-center gap-1">
+                    <Palette className="w-3 h-3" /> Colour (auto-detected)
+                  </span>
+                  <div className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm flex items-center gap-2 min-h-[42px]">
+                    <span
+                      aria-hidden="true"
+                      className="w-5 h-5 rounded-full border border-white/20 shrink-0"
+                      style={{ background: colorHex ?? (form.color ? '#6b6b6b' : '#1c1c1c') }}
+                    />
+                    <span className={form.color ? 'text-white' : 'text-[#A1A1A1]'}>
+                      {detectingColor ? 'Detecting colour…' : form.color || 'Upload an image to detect'}
+                    </span>
+                    {form.imageUrl && !uploading && (
+                      <button
+                        type="button"
+                        onClick={() => runColorDetection(form.imageUrl)}
+                        disabled={detectingColor}
+                        className="ml-auto text-[10px] text-[#C6A66B] hover:text-[#E4C284] disabled:opacity-50"
+                        title="Detect dominant colour from the product image"
+                      >
+                        Re-detect
+                      </button>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-[#A1A1A1]/70">
+                    Picked automatically from the product image — no manual colour entry needed.
+                  </span>
                 </div>
               </div>
 
@@ -884,6 +973,31 @@ function AdminAddProduct({
                       )
                     })}
                   </div>
+                  {form.sizes.length > 0 && (
+                    <div className="mt-3">
+                      <div className="text-[11px] text-[#A1A1A1] mb-2">Stock per Size (optional)</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {form.sizes.map((size) => (
+                          <label key={size} className="flex items-center gap-2 bg-[#141414] border border-[#292929] px-2 py-1.5">
+                            <span className="text-[11px] font-medium w-8 text-white">{size}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={sizeStock[size] ?? ''}
+                              onChange={(e) => setSizeStock((prev) => ({ ...prev, [size]: e.target.value }))}
+                              placeholder="0"
+                              aria-label={`Stock quantity for size ${size}`}
+                              className="w-full bg-transparent border-0 text-xs outline-none text-white placeholder:text-[#5a5a5a]"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <p className="text-[10px] text-[#A1A1A1]/70 mt-1">
+                        Leave blank to use the single total stock quantity instead.
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[11px] text-[#A1A1A1] mb-2">Tags / Flags</div>
@@ -975,6 +1089,10 @@ function AdminAddProduct({
                   id="product-image-url"
                   value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
                   onChange={(e) => updateField('imageUrl', e.target.value)}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim()
+                    if (v && !v.startsWith('data:')) void runColorDetection(v)
+                  }}
                   placeholder="https://cdn.com/product/hero.webp"
                   className="w-full bg-[#141414] border border-[#292929] px-3 py-2.5 text-sm outline-none focus:border-[#C6A66B]"
                 />
@@ -1484,6 +1602,9 @@ function AdminCategories() {
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [showForm, setShowForm] = useState(false)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const categoryImageRef = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState({
     name: '',
     slug: '',
@@ -1492,6 +1613,36 @@ function AdminCategories() {
     is_active: true,
     sort_order: '0'
   })
+
+  const openCreateForm = () => {
+    setEditingId(null)
+    setError(null)
+    setSaved(null)
+    setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
+    setShowForm(true)
+  }
+
+  const closeForm = () => {
+    setShowForm(false)
+    setEditingId(null)
+    setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
+    setError(null)
+  }
+
+  const handleCategoryImageUpload = async (file: File | undefined) => {
+    if (!file) return
+    setError(null)
+    setUploadingImage(true)
+    try {
+      const dataUrl = await fileToOptimizedImage(file)
+      setForm((prev) => ({ ...prev, image_url: dataUrl }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read image file')
+    } finally {
+      setUploadingImage(false)
+      if (categoryImageRef.current) categoryImageRef.current.value = ''
+    }
+  }
 
   const loadCategories = async () => {
     setError(null)
@@ -1532,6 +1683,7 @@ function AdminCategories() {
         setSaved('Category created successfully.')
       }
       setEditingId(null)
+      setShowForm(false)
       setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
       await loadCategories()
     } catch (err) {
@@ -1543,6 +1695,9 @@ function AdminCategories() {
 
   const handleEdit = (cat: CategoryRecord) => {
     setEditingId(cat.id)
+    setShowForm(true)
+    setSaved(null)
+    setError(null)
     setForm({
       name: cat.name,
       slug: cat.slug,
@@ -1554,9 +1709,7 @@ function AdminCategories() {
   }
 
   const handleCancelEdit = () => {
-    setEditingId(null)
-    setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' })
-    setError(null)
+    closeForm()
     setSaved(null)
   }
 
@@ -1599,15 +1752,28 @@ function AdminCategories() {
         </div>
         <button
           type="button"
-          onClick={() => { setEditingId(null); setForm({ name: '', slug: '', description: '', image_url: '', is_active: true, sort_order: '0' }) }}
-          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284]"
+          onClick={() => (showForm || editingId ? closeForm() : openCreateForm())}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] flex items-center gap-1.5"
         >
-          + Add Category
+          {showForm || editingId ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+          {showForm || editingId ? 'Close' : 'Add Category'}
         </button>
       </div>
 
+      {(showForm || editingId) && (
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
-        <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Category' : 'Create Category'}</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold">{editingId ? 'Edit Category' : 'Create Category'}</h2>
+          <button
+            type="button"
+            onClick={closeForm}
+            aria-label="Close category form"
+            title="Close"
+            className="p-1 text-[#A1A1A1] hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
           <form onSubmit={handleSave} className="space-y-3">
             <div className="grid md:grid-cols-2 gap-3">
               <div>
@@ -1638,13 +1804,49 @@ function AdminCategories() {
                 />
               </div>
               <div className="md:col-span-2">
-                <label className="text-[10px] text-[#A1A1A1] block mb-1">Image URL</label>
+                <label className="text-[10px] text-[#A1A1A1] block mb-1">Category Image</label>
+                {form.image_url ? (
+                  <div className="mb-2 relative w-full h-28 bg-[#141414] border border-dashed border-[#292929] overflow-hidden flex items-center justify-center">
+                    <img src={form.image_url} alt="Category preview" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, image_url: '' })}
+                      aria-label="Remove category image"
+                      className="absolute top-1.5 right-1.5 bg-black/70 text-white p-1 hover:text-red-400"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : null}
+                <div className="flex gap-2">
+                  <label
+                    htmlFor="category-image-upload"
+                    className={`flex-1 flex items-center justify-center gap-1.5 border border-[#292929] bg-[#141414] px-3 py-2 text-xs cursor-pointer hover:border-[#C6A66B] transition-colors ${
+                      uploadingImage ? 'opacity-60 pointer-events-none' : ''
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingImage ? 'Processing…' : form.image_url ? 'Replace Image' : 'Upload Image'}
+                  </label>
+                  <input
+                    ref={categoryImageRef}
+                    id="category-image-upload"
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={(e) => handleCategoryImageUpload(e.target.files?.[0])}
+                  />
+                </div>
                 <input
-                  value={form.image_url}
+                  value={form.image_url.startsWith('data:') ? '' : form.image_url}
                   onChange={(e) => setForm({ ...form, image_url: e.target.value })}
-                  placeholder="https://..."
-                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                  placeholder="Or paste an image URL (https://...)"
+                  aria-label="Category image URL"
+                  className="w-full mt-2 bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
                 />
+                {form.image_url.startsWith('data:') && (
+                  <span className="text-[10px] text-emerald-400">Uploaded image attached. Paste a URL to replace it.</span>
+                )}
               </div>
               <div>
                 <label className="text-[10px] text-[#A1A1A1] block mb-1">Sort Order</label>
@@ -1688,12 +1890,14 @@ function AdminCategories() {
             </div>
           </form>
         </div>
+      )}
 
         <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold">Categories</h2>
           {error && <span className="text-xs text-red-400">{error}</span>}
         </div>
+        {saved && <div className="mb-3 text-xs text-emerald-400">{saved}</div>}
         {categories.length === 0 ? (
           <div className="text-center py-6 text-xs text-[#A1A1A1]">
             No categories yet. Create your first category above.
@@ -1768,6 +1972,19 @@ function AdminCategories() {
 
 /* ---------------------------------------------------------------- Offers / Coupons */
 
+type CouponFormState = {
+  code: string
+  type: 'percentage' | 'fixed'
+  value: string
+  minOrder: string
+  maxDiscount: string
+  isActive: boolean
+}
+
+function newCouponForm(code = ''): CouponFormState {
+  return { code, type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }
+}
+
 function AdminOffers() {
   const [coupons, setCoupons] = useState<CouponRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -1775,21 +1992,23 @@ function AdminOffers() {
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [form, setForm] = useState<{
-    code: string
-    type: 'percentage' | 'fixed'
-    value: string
-    minOrder: string
-    maxDiscount: string
-    isActive: boolean
-  }>({
-    code: '',
-    type: 'percentage',
-    value: '',
-    minOrder: '',
-    maxDiscount: '',
-    isActive: true
-  })
+  const [showForm, setShowForm] = useState(false)
+  const [form, setForm] = useState<CouponFormState>(() => newCouponForm())
+
+  const openCreateForm = () => {
+    setEditingId(null)
+    setError(null)
+    setSaved(null)
+    setForm(newCouponForm(generateCouponCode()))
+    setShowForm(true)
+  }
+
+  const closeForm = () => {
+    setShowForm(false)
+    setEditingId(null)
+    setForm(newCouponForm())
+    setError(null)
+  }
 
   const loadCoupons = async () => {
     setError(null)
@@ -1812,25 +2031,36 @@ function AdminOffers() {
     e.preventDefault()
     setError(null)
     setSaved(null)
+    const code = (form.code.trim() || generateCouponCode()).toUpperCase()
+    const value = Number(form.value)
+    if (form.value.trim() === '' || !Number.isFinite(value) || value <= 0) {
+      setError(form.type === 'percentage' ? 'Enter a discount percentage greater than 0' : 'Enter a discount amount greater than 0')
+      return
+    }
+    if (form.type === 'percentage' && value > 100) {
+      setError('Percentage discount cannot be more than 100')
+      return
+    }
     setSaving(true)
     try {
       const payload = {
-        code: form.code.trim().toUpperCase(),
+        code,
         type: form.type,
-        value: Number(form.value),
-        minOrder: form.minOrder ? Number(form.minOrder) : 0,
-        maxDiscount: form.maxDiscount ? Number(form.maxDiscount) : null,
+        value,
+        minOrder: form.minOrder.trim() ? Number(form.minOrder) : 0,
+        maxDiscount: form.maxDiscount.trim() ? Number(form.maxDiscount) : null,
         isActive: form.isActive
       }
       if (editingId) {
         await updateCoupon(editingId, payload)
-        setSaved('Coupon updated successfully.')
+        setSaved(`Coupon ${payload.code} updated successfully.`)
       } else {
         await createCoupon(payload)
-        setSaved('Coupon created successfully.')
+        setSaved(`Coupon ${payload.code} created successfully.`)
       }
       setEditingId(null)
-      setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true })
+      setShowForm(false)
+      setForm(newCouponForm())
       await loadCoupons()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save coupon')
@@ -1841,20 +2071,21 @@ function AdminOffers() {
 
   const handleEdit = (c: CouponRecord) => {
     setEditingId(c.id)
+    setShowForm(true)
+    setError(null)
+    setSaved(null)
     setForm({
       code: c.code,
       type: c.type,
       value: String(c.value),
-      minOrder: String(c.minOrder),
+      minOrder: c.minOrder ? String(c.minOrder) : '',
       maxDiscount: c.maxDiscount != null ? String(c.maxDiscount) : '',
       isActive: c.isActive
     })
   }
 
   const handleCancelEdit = () => {
-    setEditingId(null)
-    setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true })
-    setError(null)
+    closeForm()
     setSaved(null)
   }
 
@@ -1897,25 +2128,60 @@ function AdminOffers() {
         </div>
         <button
           type="button"
-          onClick={() => { setEditingId(null); setForm({ code: '', type: 'percentage', value: '', minOrder: '', maxDiscount: '', isActive: true }) }}
-          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284]"
+          onClick={() => (showForm || editingId ? closeForm() : openCreateForm())}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] flex items-center gap-1.5"
         >
-          + Add Coupon
+          {showForm || editingId ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+          {showForm || editingId ? 'Close' : 'Add Coupon'}
         </button>
       </div>
 
+      {(showForm || editingId) && (
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mb-4 max-w-[560px]">
-        <h2 className="text-sm font-semibold mb-3">{editingId ? 'Edit Coupon' : 'Create Coupon'}</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold">{editingId ? 'Edit Coupon' : 'Create Coupon'}</h2>
+          <button
+            type="button"
+            onClick={closeForm}
+            aria-label="Close coupon form"
+            title="Close"
+            className="p-1 text-[#A1A1A1] hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
           <form onSubmit={handleSave} className="space-y-3">
             <div className="grid md:grid-cols-2 gap-3">
               <div>
-                <label className="text-[10px] text-[#A1A1A1] block mb-1">Code</label>
-                <input
-                  value={form.code}
-                  onChange={(e) => setForm({ ...form, code: e.target.value })}
-                  placeholder="e.g. WELCOME10"
-                  className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
-                />
+                <label htmlFor="coupon-code" className="text-[10px] text-[#A1A1A1] block mb-1">
+                  Coupon Code {editingId ? '' : '(auto-generated)'}
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="coupon-code"
+                    value={form.code}
+                    readOnly={!editingId}
+                    onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
+                    placeholder="Auto-generated"
+                    className={`w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] font-mono tracking-wider ${
+                      editingId ? '' : 'text-[#C6A66B] cursor-default'
+                    }`}
+                  />
+                  {!editingId && (
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, code: generateCouponCode() })}
+                      title="Generate a new code"
+                      aria-label="Generate a new coupon code"
+                      className="px-2.5 border border-[#292929] text-[#A1A1A1] hover:text-white hover:border-[#C6A66B] transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {!editingId && (
+                  <span className="text-[10px] text-[#A1A1A1]/70">Code is generated automatically — share it with customers as-is.</span>
+                )}
               </div>
               <div>
                 <label className="text-[10px] text-[#A1A1A1] block mb-1">Type</label>
@@ -1990,6 +2256,7 @@ function AdminOffers() {
             </div>
           </form>
         </div>
+      )}
 
         <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[560px]">
           <div className="flex items-center justify-between mb-3">

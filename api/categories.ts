@@ -18,11 +18,19 @@ import { pool, query } from './db.js'
 
 const neonConfigured = () => Boolean(pool)
 
+/* Category images can be an http(s) URL, an uploaded image data URL, or a site path. */
+const CategoryImageSchema = z
+  .string()
+  .refine(
+    (v) => v === '' || /^https?:\/\//i.test(v) || /^data:image\//i.test(v) || v.startsWith('/'),
+    'Must be an http(s) URL, image data URL, or site-relative path'
+  )
+
 const CategorySchema = z.object({
   name: z.string().min(1).max(100),
   slug: z.string().min(1).max(120),
   description: z.string().max(500).optional(),
-  image_url: z.string().url().nullable().optional(),
+  image_url: CategoryImageSchema.nullable().optional(),
   is_active: z.boolean().default(true),
   sort_order: z.number().int().nonnegative().default(0)
 })
@@ -104,7 +112,12 @@ export default async function handler(
         categories.unshift(category)
       }
       sendJson(res, 201, { category, storage: neonConfigured() ? 'neon' : 'memory' })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') {
+        sendJson(res, 409, { error: 'A category with this slug already exists' })
+        return
+      }
+      console.error('[api/categories] create failed:', err)
       sendJson(res, 502, { error: 'Database unavailable' })
     }
     return
@@ -137,11 +150,19 @@ export default async function handler(
         if (validation.data.image_url !== undefined) push('image_url', validation.data.image_url ?? null)
         if (validation.data.is_active !== undefined) push('is_active', validation.data.is_active)
         if (validation.data.sort_order !== undefined) push('sort_order', validation.data.sort_order)
+        if (sets.length === 0) {
+          sendJson(res, 400, { error: 'No fields to update' })
+          return
+        }
         values.push(id)
-        await query(
+        const upd = await query(
           `UPDATE public.categories SET ${sets.join(', ')} WHERE id = $${values.length}`,
           values
         )
+        if (upd.rowCount === 0) {
+          sendJson(res, 404, { error: 'Category not found' })
+          return
+        }
       } else {
         const idx = categories.findIndex((c) => c.id === id)
         if (idx === -1) {

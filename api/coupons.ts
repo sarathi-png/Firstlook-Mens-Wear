@@ -19,16 +19,28 @@ import { pool, query } from './db.js'
 const neonConfigured = () => Boolean(pool)
 
 const CouponSchema = z.object({
-  code: z.string().min(2).max(30).toUpperCase(),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(30)
+    .transform((s) => s.toUpperCase()),
   type: z.enum(['percentage', 'fixed']),
   value: z.number().positive(),
   minOrder: z.number().nonnegative().default(0),
-  maxDiscount: z.number().nonnegative().optional(),
-  maxUses: z.number().int().positive().optional(),
-  startsAt: z.string().datetime().optional(),
-  expiresAt: z.string().datetime().optional(),
+  maxDiscount: z.number().nonnegative().nullable().optional(),
+  maxUses: z.number().int().positive().nullable().optional(),
+  startsAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   isActive: z.boolean().default(true)
 })
+
+/** Accepts either an ISO timestamp or a plain YYYY-MM-DD date from the admin form. */
+function toTimestamp(value: string | null | undefined): string | null {
+  if (!value) return null
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
 
 type Coupon = {
   id: string
@@ -93,7 +105,7 @@ export default async function handler(
       maxDiscount: body.maxDiscount != null ? Number(body.maxDiscount) : null,
       maxUses: body.maxUses ?? null,
       startsAt: body.startsAt ?? null,
-      expiresAt: body.expiresAt ?? null,
+      expiresAt: toTimestamp(body.expiresAt),
       isActive: Boolean(body.isActive ?? true),
       createdAt: new Date().toISOString()
     }
@@ -148,9 +160,9 @@ export default async function handler(
         if (validation.data.type !== undefined) push('discount_type', toDbType(validation.data.type))
         if (validation.data.value !== undefined) push('discount_value', validation.data.value)
         if (validation.data.minOrder !== undefined) push('min_order', validation.data.minOrder)
-        if (validation.data.maxDiscount !== undefined) push('max_discount', validation.data.maxDiscount)
-        if (validation.data.maxUses !== undefined) push('max_uses', validation.data.maxUses)
-        if (validation.data.expiresAt !== undefined) push('expires_at', validation.data.expiresAt)
+        if (validation.data.maxDiscount !== undefined) push('max_discount', validation.data.maxDiscount ?? null)
+        if (validation.data.maxUses !== undefined) push('max_uses', validation.data.maxUses ?? null)
+        if (validation.data.expiresAt !== undefined) push('expires_at', toTimestamp(validation.data.expiresAt))
         if (validation.data.isActive !== undefined) push('is_active', validation.data.isActive)
         if (sets.length === 0) {
           sendJson(res, 400, { error: 'No fields to update' })
@@ -174,7 +186,12 @@ export default async function handler(
         coupons[idx] = { ...coupons[idx], ...validation.data }
       }
       sendJson(res, 200, { ok: true, storage: neonConfigured() ? 'neon' : 'memory' })
-    } catch {
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') {
+        sendJson(res, 409, { error: 'A coupon with this code already exists' })
+        return
+      }
+      console.error('[api/coupons] update failed:', err)
       sendJson(res, 502, { error: 'Database unavailable' })
     }
     return

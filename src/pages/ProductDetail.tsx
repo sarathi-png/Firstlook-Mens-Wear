@@ -64,7 +64,13 @@ export default function ProductDetail() {
   const activeStock = activeVariant.stock ?? product.stock
   const sizes = product.sizes?.length ? product.sizes : ['S', 'M', 'L', 'XL']
   const activeSize = sizes.includes(selectedSize) ? selectedSize : sizes[0]
-  const isOut = activeStock <= 0
+  // Per-size stock overrides the product-level stock when configured in Admin.
+  const sizeStockMap = product.sizeStock ?? {}
+  const hasSizeStock = Object.keys(sizeStockMap).length > 0
+  const stockForSize = (size: string) =>
+    hasSizeStock && size in sizeStockMap ? sizeStockMap[size] : activeStock
+  const activeStockForSize = stockForSize(activeSize)
+  const isOut = activeStockForSize <= 0
 
   const handleColorPick = (color: string) => {
     setSelectedColor(color)
@@ -141,7 +147,7 @@ export default function ProductDetail() {
           <div className="flex items-center gap-2 text-[11px] flex-wrap">
             <span className="bg-[#C6A66B] text-black px-2 py-1 font-bold">SKU {product.sku}</span>
             <span className={`px-2 py-1 border text-[11px] ${isOut ? 'bg-red-500/10 border-red-500/20 text-red-400' : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'}`}>
-              {isOut ? 'Out of Stock' : `In Stock (${activeStock} Left)`}
+              {isOut ? 'Out of Stock' : `In Stock (${activeStockForSize} Left)`}
             </span>
           </div>
           <h1 className="bebas text-[30px] leading-none tracking-wide mt-3">{product.name.toUpperCase()}</h1>
@@ -164,19 +170,33 @@ export default function ProductDetail() {
           <div className="mt-5">
             <div className="text-xs tracking-[0.15em] text-[#A1A1A1]">Select Size</div>
             <div className="flex gap-2 mt-2 flex-wrap">
-              {sizes.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setSelectedSize(s)}
-                  className={`w-12 h-10 border text-sm font-medium ${activeSize === s ? 'bg-white text-black border-white' : 'bg-[#141414] border-[#292929] text-white hover:border-white/30'}`}
-                  disabled={isOut}
-                  aria-pressed={activeSize === s}
-                >
-                  {s}
-                </button>
-              ))}
+              {sizes.map((s) => {
+                const sizeOut = stockForSize(s) <= 0
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSize(s)
+                      setQty(1)
+                    }}
+                    className={`min-w-12 h-10 px-3 border text-sm font-medium ${
+                      activeSize === s ? 'bg-white text-black border-white' : 'bg-[#141414] border-[#292929] text-white hover:border-white/30'
+                    } ${sizeOut ? 'opacity-40 line-through' : ''}`}
+                    disabled={sizeOut}
+                    aria-pressed={activeSize === s}
+                    title={sizeOut ? `${s} — out of stock` : `${s} — ${stockForSize(s)} available`}
+                  >
+                    {s}
+                  </button>
+                )
+              })}
             </div>
+            {hasSizeStock && (
+              <div className="text-[10px] text-[#A1A1A1] mt-2">
+                {activeSize}: {activeStockForSize > 0 ? `${activeStockForSize} units available` : 'out of stock'}
+              </div>
+            )}
           </div>
 
           <div className="mt-5">
@@ -195,7 +215,7 @@ export default function ProductDetail() {
                 <span className="w-10 text-center text-sm">{qty}</span>
                 <button
                   type="button"
-                  onClick={() => setQty((q) => Math.min(activeStock || 10, q + 1))}
+                  onClick={() => setQty((q) => Math.min(activeStockForSize || 10, q + 1))}
                   disabled={isOut}
                   aria-label="Increase quantity"
                   className="w-10 h-10 flex items-center justify-center hover:bg-[#1C1C1C] disabled:opacity-30"
@@ -203,7 +223,7 @@ export default function ProductDetail() {
                   <Plus className="w-4 h-4" />
                 </button>
               </div>
-              <span className="text-xs text-[#A1A1A1]">{activeStock} units available</span>
+              <span className="text-xs text-[#A1A1A1]">{activeStockForSize} units available</span>
             </div>
           </div>
 

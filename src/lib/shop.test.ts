@@ -7,7 +7,9 @@ import {
   CATEGORY_OPTIONS,
   buildProductSlug,
   filterProducts,
+  generateCouponCode,
   getProductCategories,
+  mergeCategoryOptions,
   resolveCategoryParam,
   slugify
 } from '@/lib/catalog'
@@ -123,7 +125,27 @@ describe('catalog helpers', () => {
   })
 
   it('exposes the seeded category names', () => {
-    expect(CATEGORY_OPTIONS).toEqual(['Casual Wear', 'Shirts', 'T-Shirts', 'Jeans & Trousers'])
+    expect(CATEGORY_OPTIONS).toEqual(['Casual Wear', 'Shirts', 'T-Shirts', 'Jeans & Trousers', 'Leather Jackets'])
+  })
+
+  it('merges live admin categories into product form options', () => {
+    const merged = mergeCategoryOptions([
+      { name: 'Leather Jackets', is_active: true },
+      { name: 'Blazers', is_active: true },
+      { name: 'Paused Category', is_active: false }
+    ])
+    expect(merged).toContain('Leather Jackets')
+    expect(merged).toContain('Blazers')
+    expect(merged).not.toContain('Paused Category')
+    expect(merged.filter((c) => c === 'Leather Jackets')).toHaveLength(1)
+  })
+
+  it('generates unique uppercase coupon codes automatically', () => {
+    const a = generateCouponCode()
+    const b = generateCouponCode()
+    expect(a).toMatch(/^FL-[A-Z0-9]{6}$/)
+    expect(a).not.toBe(b)
+    expect(mergeCategoryOptions([])).toContain('Leather Jackets')
   })
 
   it('slugifies and builds unique product slugs', () => {

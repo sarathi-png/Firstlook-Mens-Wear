@@ -7,8 +7,40 @@ export const CATEGORY_OPTIONS = [
   'Casual Wear',
   'Shirts',
   'T-Shirts',
-  'Jeans & Trousers'
+  'Jeans & Trousers',
+  'Leather Jackets'
 ] as const
+
+/** Merges the static fallback list with live categories from the admin API. */
+export function mergeCategoryOptions(dynamic: Array<{ name: string; is_active?: boolean }>): string[] {
+  const out: string[] = [...CATEGORY_OPTIONS]
+  const seen = new Set(out.map((c) => c.toLowerCase()))
+  for (const c of dynamic) {
+    const name = (c.name ?? '').trim()
+    if (!name || c.is_active === false) continue
+    const key = name.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+/** Generates a readable, unique-enough coupon code such as FL-K7M2QX. */
+export function generateCouponCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let body = ''
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6)
+    cryptoObj.getRandomValues(bytes)
+    for (const byte of bytes) body += alphabet[byte % alphabet.length]
+  } else {
+    for (let i = 0; i < 6; i++) body += alphabet[Math.floor(Math.random() * alphabet.length)]
+  }
+  return `FL-${body}`
+}
 
 export interface ProductFilterOptions {
   category: string
