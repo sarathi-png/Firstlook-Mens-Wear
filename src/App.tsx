@@ -26,6 +26,7 @@ import ProductDetail from '@/pages/ProductDetail'
 import Cart from '@/pages/Cart'
 import Checkout from '@/pages/Checkout'
 import OrderConfirmed from '@/pages/OrderConfirmed'
+import TrackOrder from '@/pages/TrackOrder'
 import Contact from '@/pages/Contact'
 import Account from '@/pages/Account'
 import Auth from '@/pages/Auth'
@@ -66,6 +67,7 @@ export default function App() {
                     <Route path="/cart" element={<Cart />} />
                     <Route path="/checkout" element={<Checkout />} />
                     <Route path="/order-confirmed" element={<OrderConfirmed />} />
+                    <Route path="/track" element={<TrackOrder />} />
                     <Route path="/contact" element={<Contact />} />
                     <Route path="/account" element={<Account />} />
                     <Route path="/auth" element={<Auth />} />

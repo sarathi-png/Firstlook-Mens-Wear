@@ -10,28 +10,22 @@ import {
   type NotificationRecord,
   type OrderRecord
 } from '@/lib/api'
-import { Bell, Package, RefreshCw, Heart, Clock, LogOut, Lock, Phone, Mail, UserRound, ArrowRight } from 'lucide-react'
+import {
+  ORDER_STAGES,
+  orderStageIndex,
+  orderStatusLabel
+} from '@/lib/orderStatus'
+import { Bell, Package, RefreshCw, Heart, Clock, LogOut, Lock, Phone, Mail, UserRound, ArrowRight, Truck } from 'lucide-react'
 
 function formatINR(value: number): string {
   return `₹${Math.round(value).toLocaleString('en-IN')}`
 }
 
-function formatDate(value?: string): string {
+function formatDate(value?: string | null): string {
   if (!value) return '—'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return '—'
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
-}
-
-const STAGES = ['Confirmed', 'Packed', 'Shipped', 'Delivered'] as const
-
-function stageIndex(status: string): number {
-  const s = status.toLowerCase()
-  if (s === 'delivered') return 3
-  if (s === 'shipped') return 2
-  if (s === 'processing' || s === 'packed') return 1
-  if (s === 'cancelled' || s === 'refunded') return -1
-  return 0
 }
 
 function statusBadge(status: string): string {
@@ -39,6 +33,7 @@ function statusBadge(status: string): string {
   if (s === 'delivered') return 'bg-emerald-50 text-emerald-700 border-emerald-200'
   if (s === 'shipped') return 'bg-indigo-50 text-indigo-700 border-indigo-200'
   if (s === 'cancelled' || s === 'refunded') return 'bg-red-50 text-red-700 border-red-200'
+  if (s === 'packed' || s === 'processing') return 'bg-sky-50 text-sky-700 border-sky-200'
   return 'bg-amber-50 text-amber-700 border-amber-200'
 }
 
@@ -186,20 +181,30 @@ export default function Account() {
             ) : (
               <div className="space-y-3">
                 {orders.map((o) => {
-                  const idx = stageIndex(o.status)
+                  const idx = orderStageIndex(o.status)
                   const itemCount = (o.items ?? []).reduce((sum, it) => sum + it.qty, 0)
+                  const orderCode = o.orderCode || o.id
                   return (
                     <div key={o.id} className="bg-slate-50/70 border border-slate-200/80 p-4 rounded-2xl">
                       <div className="flex flex-wrap justify-between gap-2 text-sm mb-1">
-                        <span className="font-bold text-slate-900">{o.id}</span>
-                        <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border capitalize ${statusBadge(o.status)}`}>
-                          {o.status}
+                        <span className="font-bold text-slate-900 font-mono">{orderCode}</span>
+                        <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${statusBadge(o.status)}`}>
+                          {orderStatusLabel(o.status)}
                         </span>
                       </div>
                       <div className="text-xs text-slate-500 mt-1">
                         Placed on {formatDate(o.createdAt)} · {itemCount} {itemCount === 1 ? 'Item' : 'Items'} ·{' '}
                         <span className="font-semibold text-slate-700">{formatINR(o.total)}</span>
                       </div>
+                      {(o.trackingCarrier || o.trackingNumber) && (
+                        <div className="mt-2.5 inline-flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-1.5 text-[11px] text-indigo-700">
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Truck className="w-3.5 h-3.5" />
+                            {o.trackingCarrier || 'Shipment'}
+                          </span>
+                          {o.trackingNumber && <span className="font-mono">{o.trackingNumber}</span>}
+                        </div>
+                      )}
                       {(o.items ?? []).length > 0 && (
                         <div className="mt-3 bg-white border border-slate-100 rounded-xl p-3 space-y-1.5">
                           {o.items!.map((it, i) => (
@@ -215,7 +220,7 @@ export default function Account() {
                       )}
                       {idx >= 0 && (
                         <div className="flex items-center gap-1.5 mt-4">
-                          {STAGES.map((s, i) => (
+                          {ORDER_STAGES.map((s, i) => (
                             <div key={s} className="flex items-center gap-1.5 flex-1 min-w-0">
                               <div
                                 className={`w-5 h-5 rounded-full flex items-center justify-center text-[9px] shrink-0 font-bold ${
@@ -233,7 +238,7 @@ export default function Account() {
                               >
                                 {s}
                               </span>
-                              {i < STAGES.length - 1 && (
+                              {i < ORDER_STAGES.length - 1 && (
                                 <div
                                   className={`flex-1 h-[2px] rounded-full min-w-[8px] ${
                                     i < idx ? 'bg-rose-500' : 'bg-slate-200'
@@ -244,6 +249,14 @@ export default function Account() {
                           ))}
                         </div>
                       )}
+                      <div className="mt-3 flex justify-end">
+                        <Link
+                          to={`/track?code=${encodeURIComponent(orderCode)}`}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
+                        >
+                          Track order <ArrowRight className="w-3 h-3" />
+                        </Link>
+                      </div>
                     </div>
                   )
                 })}
@@ -284,6 +297,14 @@ export default function Account() {
                       <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 text-[11px] font-mono font-bold text-rose-600">
                         {(n.metadata as { reward?: { code?: string } }).reward?.code}
                       </div>
+                    )}
+                    {n.orderCode && (
+                      <Link
+                        to={`/track?code=${encodeURIComponent(n.orderCode)}`}
+                        className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
+                      >
+                        Track order {n.orderCode} <ArrowRight className="w-3 h-3" />
+                      </Link>
                     )}
                   </div>
                 ))}

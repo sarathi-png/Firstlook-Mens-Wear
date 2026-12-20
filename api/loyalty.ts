@@ -39,6 +39,15 @@ import {
   normalizeRuleOptions,
   type CouponCartContext
 } from './_storeRules.js'
+import {
+  attemptNotificationDelivery,
+  emptyDelivery,
+  ensureNotificationsSchema,
+  mapNotificationRow,
+  memoryNotifications,
+  type NotificationRecord,
+  type NotificationStatus
+} from './_notify.js'
 
 type Period = 'weekly' | 'monthly'
 type TierKey = 'top5' | 'top10'
@@ -104,28 +113,6 @@ type AuthProfile = {
 /* Local-dev fallback when Neon is not configured. */
 const memoryRewards = new Map<string, { expiresAt: string; used: boolean }>()
 
-type NotificationType = 'reward' | 'order_update' | 'offer' | 'announcement'
-type NotificationStatus = 'pending' | 'approved' | 'rejected'
-type NotificationAudience = 'customer' | 'all'
-
-type NotificationRecord = {
-  id: string
-  type: NotificationType
-  title: string
-  message: string
-  recipientEmail: string | null
-  recipientPhone: string | null
-  recipientName: string | null
-  audience: NotificationAudience
-  status: NotificationStatus
-  metadata: Record<string, unknown>
-  createdAt: string
-  reviewedAt: string | null
-  reviewedBy: string | null
-}
-
-const memoryNotifications: NotificationRecord[] = []
-
 const CreateNotificationSchema = z.object({
   type: z.enum(['reward', 'order_update', 'offer', 'announcement']).default('announcement'),
   title: z.string().trim().min(1).max(120),
@@ -138,56 +125,10 @@ const CreateNotificationSchema = z.object({
 })
 
 const ReviewNotificationSchema = z.object({
-  action: z.enum(['approve', 'reject'])
+  action: z.enum(['approve', 'reject', 'resend'])
 })
 
-function mapNotificationRow(row: Record<string, unknown>): NotificationRecord {
-  const rawMeta = row.metadata
-  const metadata =
-    rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
-      ? (rawMeta as Record<string, unknown>)
-      : {}
-  return {
-    id: String(row.id ?? ''),
-    type: (['reward', 'order_update', 'offer', 'announcement'].includes(String(row.type))
-      ? String(row.type)
-      : 'announcement') as NotificationType,
-    title: String(row.title ?? ''),
-    message: String(row.message ?? ''),
-    recipientEmail: row.recipient_email ? String(row.recipient_email) : null,
-    recipientPhone: row.recipient_phone ? String(row.recipient_phone) : null,
-    recipientName: row.recipient_name ? String(row.recipient_name) : null,
-    audience: row.audience === 'all' ? 'all' : 'customer',
-    status: (['pending', 'approved', 'rejected'].includes(String(row.status))
-      ? String(row.status)
-      : 'pending') as NotificationStatus,
-    metadata,
-    createdAt: row.created_at ? new Date(String(row.created_at)).toISOString() : new Date().toISOString(),
-    reviewedAt: row.reviewed_at ? new Date(String(row.reviewed_at)).toISOString() : null,
-    reviewedBy: row.reviewed_by ? String(row.reviewed_by) : null
-  }
-}
-
-async function ensureNotificationsTable(): Promise<void> {
-  if (!pool) return
-  await query(
-    `CREATE TABLE IF NOT EXISTS public.notifications (
-       id uuid primary key,
-       type text not null default 'announcement' check (type in ('reward','order_update','offer','announcement')),
-       title text not null,
-       message text not null,
-       recipient_email text,
-       recipient_phone text,
-       recipient_name text,
-       audience text not null default 'customer' check (audience in ('customer','all')),
-       status text not null default 'pending' check (status in ('pending','approved','rejected')),
-       metadata jsonb not null default '{}'::jsonb,
-       created_at timestamptz not null default now(),
-       reviewed_at timestamptz,
-       reviewed_by text
-     )`
-  )
-}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 async function loadAllNotifications(): Promise<NotificationRecord[]> {
   if (!pool) return [...memoryNotifications]
@@ -208,6 +149,13 @@ async function loadAllNotifications(): Promise<NotificationRecord[]> {
 
 async function handleNotifications(req: ApiRequest, res: ServerResponse): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost')
+  if (pool) {
+    try {
+      await ensureNotificationsSchema()
+    } catch (err) {
+      console.error('[api/loyalty?resource=notifications] schema check failed:', err)
+    }
+  }
 
   if (req.method === 'GET') {
     const scope = url.searchParams.get('scope')
@@ -306,9 +254,12 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
       audience: body.audience ?? 'customer',
       status: 'pending', // ALWAYS queued for explicit admin confirmation before sending
       metadata: body.metadata ?? {},
+      orderCode: null,
+      delivery: emptyDelivery(),
       createdAt: new Date().toISOString(),
       reviewedAt: null,
-      reviewedBy: null
+      reviewedBy: null,
+      sentAt: null
     }
 
     if (!pool) {
@@ -319,8 +270,9 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
     const insert = () =>
       query(
         `INSERT INTO public.notifications
-           (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience, status, metadata, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9::jsonb,$10)`,
+           (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience,
+            status, metadata, order_code, delivery, created_at, reviewed_at, reviewed_by, sent_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9::jsonb,NULL,$10::jsonb,$11,NULL,NULL,NULL)`,
         [
           record.id,
           record.type,
@@ -331,14 +283,15 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
           record.recipientName,
           record.audience,
           JSON.stringify(record.metadata),
+          JSON.stringify(record.delivery),
           record.createdAt
         ]
       )
     try {
       await insert()
     } catch (err) {
-      if ((err as { code?: string }).code === '42P01') {
-        await ensureNotificationsTable()
+      if (['42P01', '42703'].includes((err as { code?: string }).code || '')) {
+        await ensureNotificationsSchema()
         await insert()
       } else {
         console.error('[api/loyalty?resource=notifications] POST failed:', err)
@@ -356,14 +309,100 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
       sendJson(res, 400, { error: 'Notification id is required' })
       return
     }
+    if (!UUID_RE.test(id)) {
+      sendJson(res, 404, { error: 'Notification not found' })
+      return
+    }
     const validation = await validateBody(req, ReviewNotificationSchema)
     if (!validation.ok) {
       const err = validation as { ok: false; errors: string[] }
       sendJson(res, 400, { error: 'Validation failed', details: err.errors })
       return
     }
-    const nextStatus: NotificationStatus =
-      validation.data.action === 'approve' ? 'approved' : 'rejected'
+    const action = validation.data.action
+
+    const loadOne = async (): Promise<NotificationRecord | null> => {
+      if (!pool) return memoryNotifications.find((n) => n.id === id) || null
+      const r = await query('SELECT * FROM public.notifications WHERE id = $1 LIMIT 1', [id])
+      return r.rows[0] ? mapNotificationRow(r.rows[0] as Record<string, unknown>) : null
+    }
+
+    /* Resend attempts email delivery again for an already-approved notification. */
+    if (action === 'resend') {
+      let existing: NotificationRecord | null = null
+      try {
+        existing = await loadOne()
+      } catch (err) {
+        console.error('[api/loyalty?resource=notifications] resend load failed:', err)
+        sendJson(res, 502, { error: 'Could not load the notification' })
+        return
+      }
+      if (!existing) {
+        sendJson(res, 404, { error: 'Notification not found' })
+        return
+      }
+      if (existing.status !== 'approved') {
+        sendJson(res, 400, { error: 'Approve this notification before sending it.' })
+        return
+      }
+      if (existing.audience === 'all') {
+        sendJson(res, 400, {
+          error: 'Broadcast notifications are shown in-app and have no single recipient email.'
+        })
+        return
+      }
+      if (!existing.recipientEmail) {
+        sendJson(res, 400, { error: 'This notification has no customer email address to resend to.' })
+        return
+      }
+
+      const delivery = await attemptNotificationDelivery({
+        audience: 'customer',
+        recipientEmail: existing.recipientEmail,
+        recipientName: existing.recipientName,
+        title: existing.title,
+        message: existing.message,
+        metadata: existing.metadata
+      })
+      const sentAt =
+        delivery.email.status === 'sent'
+          ? delivery.email.sentAt || new Date().toISOString()
+          : existing.sentAt
+
+      let updated: NotificationRecord
+      if (!pool) {
+        const idx = memoryNotifications.findIndex((n) => n.id === id)
+        if (idx === -1) {
+          sendJson(res, 404, { error: 'Notification not found' })
+          return
+        }
+        updated = { ...memoryNotifications[idx], delivery, sentAt }
+        memoryNotifications[idx] = updated
+        sendJson(res, 200, { notification: updated, issuedCouponCode: null, storage: 'memory' })
+        return
+      }
+      try {
+        const upd = await query(
+          `UPDATE public.notifications
+           SET delivery = $1::jsonb, sent_at = COALESCE($2, sent_at)
+           WHERE id = $3
+           RETURNING *`,
+          [JSON.stringify(delivery), delivery.email.status === 'sent' ? sentAt : null, id]
+        )
+        if (!upd.rows[0]) {
+          sendJson(res, 404, { error: 'Notification not found' })
+          return
+        }
+        updated = mapNotificationRow(upd.rows[0] as Record<string, unknown>)
+        sendJson(res, 200, { notification: updated, issuedCouponCode: null, storage: 'neon' })
+      } catch (err) {
+        console.error('[api/loyalty?resource=notifications] resend failed:', err)
+        sendJson(res, 502, { error: 'Could not resend the notification email' })
+      }
+      return
+    }
+
+    const nextStatus: NotificationStatus = action === 'approve' ? 'approved' : 'rejected'
     const reviewedAt = new Date().toISOString()
     const reviewedBy = auth.user.email || 'admin'
 
@@ -401,6 +440,10 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
         return
       }
     }
+    if (!current) {
+      sendJson(res, 404, { error: 'Notification not found' })
+      return
+    }
 
     /* Only issue the personal reward coupon once the admin explicitly approves it. */
     let issuedCouponCode: string | null = null
@@ -431,6 +474,46 @@ async function handleNotifications(req: ApiRequest, res: ServerResponse): Promis
         }
         issuedCouponCode = String(rewardMeta.code).toUpperCase()
       }
+    }
+
+    /* Approval makes the message visible in-app; email is sent when possible. */
+    if (nextStatus === 'approved') {
+      const delivery = await attemptNotificationDelivery({
+        audience: current.audience,
+        recipientEmail: current.recipientEmail,
+        recipientName: current.recipientName,
+        title: current.title,
+        message: current.message,
+        metadata: current.metadata
+      })
+      const sentAt =
+        delivery.email.status === 'sent' ? delivery.email.sentAt || new Date().toISOString() : null
+      let stored = false
+      if (pool) {
+        try {
+          const updDelivery = await query(
+            `UPDATE public.notifications
+             SET delivery = $1::jsonb, sent_at = $2
+             WHERE id = $3
+             RETURNING *`,
+            [JSON.stringify(delivery), sentAt, id]
+          )
+          if (updDelivery.rows[0]) {
+            current = mapNotificationRow(updDelivery.rows[0] as Record<string, unknown>)
+            stored = true
+          }
+        } catch (err) {
+          console.error('[api/loyalty?resource=notifications] delivery save failed:', err)
+        }
+      } else {
+        const idx = memoryNotifications.findIndex((n) => n.id === id)
+        if (idx !== -1) {
+          memoryNotifications[idx] = { ...memoryNotifications[idx], delivery, sentAt }
+          current = memoryNotifications[idx]
+          stored = true
+        }
+      }
+      if (!stored) current = { ...current, delivery, sentAt }
     }
 
     sendJson(res, 200, {

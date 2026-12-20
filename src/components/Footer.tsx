@@ -59,6 +59,7 @@ export function Footer() {
             <div className="text-[12px] tracking-[0.12em] text-slate-900 mb-4 font-bold">SUPPORT</div>
             <div className="space-y-2.5 text-[13px] text-slate-500">
               <Link to="/contact" className="block hover:text-rose-600 transition-colors">Contact &amp; Store</Link>
+              <Link to="/track" className="block hover:text-rose-600 transition-colors">Track Order</Link>
               <Link to="/account" className="block hover:text-rose-600 transition-colors">My Account &amp; Orders</Link>
               <Link to="/cart" className="block hover:text-rose-600 transition-colors">Shopping Bag</Link>
               <Link to="/auth?mode=forgot" className="block hover:text-rose-600 transition-colors">Reset Password</Link>
@@ -108,6 +109,12 @@ export function Footer() {
                 <MapPin className="w-3 h-3" /> Store &amp; Inquiries
               </Link>
               <Link
+                to="/track"
+                className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-full text-xs font-medium text-slate-700 transition-colors"
+              >
+                <Truck className="w-3 h-3" /> Track Order
+              </Link>
+              <Link
                 to="/account"
                 className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-full text-xs font-medium text-slate-700 transition-colors"
               >
@@ -121,6 +128,7 @@ export function Footer() {
           <span className="flex gap-5">
             <Link to="/collections" className="hover:text-rose-600">Collections</Link>
             <Link to="/shop" className="hover:text-rose-600">Shop</Link>
+            <Link to="/track" className="hover:text-rose-600">Track Order</Link>
             <Link to="/contact" className="hover:text-rose-600">Contact</Link>
           </span>
         </div>

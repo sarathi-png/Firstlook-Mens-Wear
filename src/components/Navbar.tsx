@@ -27,6 +27,7 @@ export function Navbar() {
     { l: 'Home', v: '/' },
     { l: 'Collections', v: '/collections' },
     { l: 'Shop All', v: '/shop' },
+    { l: 'Track Order', v: '/track' },
     { l: 'Contact', v: '/contact' }
   ]
 
@@ -62,7 +63,7 @@ export function Navbar() {
                 <div className="text-[10px] tracking-[0.18em] text-rose-600 font-semibold mt-0.5">MENSWEAR</div>
               </div>
             </Link>
-            <nav className="hidden lg:flex items-center gap-7 text-[14px] font-medium" aria-label="Primary">
+            <nav className="hidden lg:flex items-center gap-5 xl:gap-7 text-[13.5px] xl:text-[14px] font-medium" aria-label="Primary">
               {navLinks.map((it) => (
                 <Link
                   key={it.v}
@@ -81,7 +82,7 @@ export function Navbar() {
             </nav>
           </div>
 
-          <form onSubmit={submitSearch} className="hidden md:flex flex-1 max-w-[420px] relative" role="search">
+          <form onSubmit={submitSearch} className="hidden md:flex flex-1 max-w-[200px] lg:max-w-[220px] xl:max-w-[340px] 2xl:max-w-[420px] relative" role="search">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
             <input
               value={query}

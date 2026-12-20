@@ -11,6 +11,7 @@ import {
   Check,
   Clock,
   Gift,
+  Mail,
   Megaphone,
   Package,
   RefreshCw,
@@ -31,6 +32,14 @@ import {
 } from '@/lib/api'
 import { useDialog } from '@/contexts/DialogContext'
 import { useToast } from '@/contexts/ToastContext'
+import { describeEmailDelivery, isEmailSent } from '@/lib/orderStatus'
+
+const DELIVERY_BADGE_STYLES: Record<string, string> = {
+  emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  amber: 'bg-amber-50 text-amber-700 border-amber-200',
+  red: 'bg-red-50 text-red-700 border-red-200',
+  slate: 'bg-slate-100 text-slate-600 border-slate-200'
+}
 
 type FilterTab = 'all' | 'pending' | 'approved' | 'rejected'
 
@@ -120,6 +129,7 @@ export function AdminNotifications({
   }, [onPendingCountChange, toast])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
   }, [load])
 
@@ -174,9 +184,14 @@ export function AdminNotifications({
       item.type === 'reward' && rewardMeta?.code
         ? `\n\nThis will also activate personal reward coupon ${rewardMeta.code} (${rewardMeta.value ?? ''}% OFF).`
         : ''
+    const emailNote = item.audience === 'all'
+      ? 'This broadcasts an in-app notification to all customers.'
+      : item.recipientEmail
+        ? `It will appear in-app and be emailed to ${item.recipientEmail}.`
+        : 'No customer email is on file, so it will appear in-app only.'
     const ok = await dialog.confirm({
       title: 'Approve & send notification?',
-      message: `Send "${item.title}" to ${target}?${rewardNote}`,
+      message: `Send "${item.title}" to ${target}?${rewardNote}\n\n${emailNote}`,
       confirmLabel: 'Approve & Send',
       cancelLabel: 'Keep Pending',
       variant: 'success'
@@ -185,15 +200,41 @@ export function AdminNotifications({
     setBusyId(item.id)
     try {
       const res = await reviewNotification(item.id, 'approve')
-      toast.success(
-        'Notification sent',
-        res.issuedCouponCode
-          ? `Approved & coupon ${res.issuedCouponCode} activated.`
-          : `Delivered to ${target}.`
-      )
+      const email = res.notification.delivery?.email
+      const couponNote = res.issuedCouponCode ? ` Coupon ${res.issuedCouponCode} activated.` : ''
+      if (email?.status === 'sent') {
+        toast.success(
+          'Notification approved & emailed',
+          `Visible in-app and emailed to ${email.to || target}.${couponNote}`
+        )
+      } else {
+        toast.warning(
+          'Notification approved — in-app only',
+          `${email?.reason || 'Email was not sent.'}${couponNote}`
+        )
+      }
       await load()
     } catch (err) {
       toast.error('Approval failed', err instanceof Error ? err.message : undefined)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleResend = async (item: NotificationRecord) => {
+    if (!item.recipientEmail || item.audience === 'all') return
+    setBusyId(item.id)
+    try {
+      const res = await reviewNotification(item.id, 'resend')
+      const email = res.notification.delivery?.email
+      if (email?.status === 'sent') {
+        toast.success('Email resent', `Sent to ${email.to || item.recipientEmail}.`)
+      } else {
+        toast.warning('Email not sent', email?.reason || 'The email provider did not accept the message.')
+      }
+      await load()
+    } catch (err) {
+      toast.error('Could not resend email', err instanceof Error ? err.message : undefined)
     } finally {
       setBusyId(null)
     }
@@ -251,7 +292,8 @@ export function AdminNotifications({
             Notifications &amp; Approvals
           </h1>
           <p className="text-[13px] text-slate-500 mt-0.5">
-            Nothing is pushed to customers automatically — review and confirm every message here.
+            Nothing is pushed to customers automatically — review and confirm every message here. Approved
+            messages appear in the customer account right away, and are emailed when a customer email is on file.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -304,7 +346,7 @@ export function AdminNotifications({
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-              Approved &amp; Sent
+              Approved
             </span>
             <Check className="w-4 h-4 text-emerald-600" />
           </div>
@@ -500,6 +542,12 @@ export function AdminNotifications({
               | { code?: string; value?: number; maxDiscount?: number; minOrder?: number }
               | undefined
             const busy = busyId === item.id
+            const emailSummary = describeEmailDelivery(item.delivery?.email)
+            const canResend =
+              item.status === 'approved' &&
+              item.audience !== 'all' &&
+              Boolean(item.recipientEmail) &&
+              !isEmailSent(item.delivery)
             return (
               <div
                 key={item.id}
@@ -522,9 +570,23 @@ export function AdminNotifications({
                       {item.status === 'pending'
                         ? 'Awaiting Approval'
                         : item.status === 'approved'
-                          ? 'Approved & Sent'
+                          ? 'Approved'
                           : 'Rejected'}
                     </span>
+                    {item.status === 'approved' && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border ${
+                          DELIVERY_BADGE_STYLES[emailSummary.tone] || DELIVERY_BADGE_STYLES.slate
+                        }`}
+                      >
+                        <Mail className="w-3 h-3" /> {emailSummary.label}
+                      </span>
+                    )}
+                    {item.orderCode && (
+                      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] font-mono font-semibold text-slate-600">
+                        {item.orderCode}
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
                       <Users className="w-3 h-3" />
                       {item.audience === 'all'
@@ -551,7 +613,11 @@ export function AdminNotifications({
                     {item.reviewedAt
                       ? ` · Reviewed ${formatDateTime(item.reviewedAt)}${item.reviewedBy ? ` by ${item.reviewedBy}` : ''}`
                       : ''}
+                    {item.sentAt ? ` · Emailed ${formatDateTime(item.sentAt)}` : ''}
                   </div>
+                  {item.status === 'approved' && emailSummary.detail && (
+                    <div className="text-[11px] text-slate-500 leading-relaxed">{emailSummary.detail}</div>
+                  )}
                 </div>
                 <div className="flex sm:flex-col items-center sm:items-end gap-2 shrink-0">
                   {item.status === 'pending' && (
@@ -573,6 +639,16 @@ export function AdminNotifications({
                         <X className="w-3.5 h-3.5" /> Reject
                       </button>
                     </>
+                  )}
+                  {canResend && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleResend(item)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Resend Email
+                    </button>
                   )}
                   <button
                     type="button"

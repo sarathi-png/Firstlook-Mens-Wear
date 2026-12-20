@@ -21,19 +21,33 @@ import {
   fetchOrders,
   fetchProducts,
   queueNotification,
+  reviewNotification,
   updateCategory,
   updateCoupon,
   updateProduct,
+  updateOrderStatus,
   type CategoryRecord,
   type CouponRecord,
   type CustomerRecord,
+  type NotificationRecord,
   type OrderRecord,
+  type OrderStatusTarget,
   type Product,
   type AnalyticsStats,
   type LoyaltyAdminResponse,
   type LoyaltyLimit,
   type LoyaltyPeriod
 } from '@/lib/api'
+import {
+  buildOrderStatusPreview,
+  describeEmailDelivery,
+  isEmailSent,
+  nextOrderStatuses,
+  normalizeOrderStatus,
+  ORDER_STAGES,
+  orderStageIndex,
+  orderStatusLabel
+} from '@/lib/orderStatus'
 import {
   CATEGORY_OPTIONS,
   buildProductSlug,
@@ -171,6 +185,7 @@ const NAV_ITEMS: { k: AdminView; l: string; Icon: React.ComponentType<{ classNam
 const STATUS_STYLES: Record<string, string> = {
   confirmed: 'bg-amber-500/20 text-amber-400',
   processing: 'bg-blue-500/20 text-blue-400',
+  packed: 'bg-blue-500/20 text-blue-400',
   shipped: 'bg-indigo-500/20 text-indigo-400',
   delivered: 'bg-emerald-500/20 text-emerald-400',
   cancelled: 'bg-red-500/20 text-red-400',
@@ -189,7 +204,7 @@ function formatDate(value?: string): string {
 }
 
 function statusClass(status: string): string {
-  return STATUS_STYLES[(status || '').toLowerCase()] || 'bg-white/10 text-white/70'
+  return STATUS_STYLES[normalizeOrderStatus(status)] || 'bg-white/10 text-white/70'
 }
 
 export default function Admin() {
@@ -1578,47 +1593,79 @@ function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState('All')
+  const [search, setSearch] = useState('')
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null)
 
   useEffect(() => {
     let mounted = true
-    ;(async () => {
-      try {
-        const data = await fetchOrders({ limit: 100 })
-        if (mounted) setOrders(data.orders)
-      } catch (err) {
-        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load orders')
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    })()
+    const timer = window.setTimeout(
+      () => {
+        ;(async () => {
+          try {
+            const data = await fetchOrders({
+              limit: 100,
+              q: search.trim() || undefined
+            })
+            if (!mounted) return
+            setOrders(data.orders)
+            setError(null)
+          } catch (err) {
+            if (mounted) setError(err instanceof Error ? err.message : 'Failed to load orders')
+          } finally {
+            if (mounted) setLoading(false)
+          }
+        })()
+      },
+      search.trim() ? 300 : 0
+    )
     return () => {
       mounted = false
+      window.clearTimeout(timer)
     }
-  }, [])
+  }, [search])
+
+  const handleOrderUpdated = (updated: OrderRecord) => {
+    const key = updated.orderCode || updated.id
+    setOrders((prev) =>
+      prev.map((o) => ((o.orderCode || o.id) === key ? { ...o, ...updated } : o))
+    )
+    setSelectedOrder((prev) =>
+      prev && (prev.orderCode || prev.id) === key ? { ...prev, ...updated } : prev
+    )
+  }
 
   if (selectedOrder) {
     return (
       <AdminOrderDetail
         order={selectedOrder}
         onBack={() => setSelectedOrder(null)}
+        onOrderUpdated={handleOrderUpdated}
         onQueueChanged={onQueueChanged}
       />
     )
   }
 
-  const statuses = ['confirmed', 'processing', 'shipped', 'delivered', 'cancelled']
-  const visible = orders.filter(
-    (o) => statusFilter === 'All' || (o.status || '').toLowerCase() === statusFilter.toLowerCase()
-  )
-  const countFor = (status: string) =>
-    status === 'All'
-      ? orders.length
-      : orders.filter((o) => (o.status || '').toLowerCase() === status.toLowerCase()).length
+  const statuses = ['confirmed', 'packed', 'shipped', 'delivered', 'cancelled', 'refunded']
+  const matchesFilter = (o: OrderRecord, filter: string) =>
+    filter === 'All' || normalizeOrderStatus(o.status) === filter
+  const visible = orders.filter((o) => matchesFilter(o, statusFilter))
+  const countFor = (status: string) => orders.filter((o) => matchesFilter(o, status)).length
 
   return (
     <div>
-      <h1 className="bebas text-[24px] tracking-wide">ORDER MANAGEMENT</h1>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="bebas text-[24px] tracking-wide">ORDER MANAGEMENT</h1>
+        <div className="relative w-full sm:w-[300px]">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666]" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search order code, name, phone, email…"
+            aria-label="Search orders"
+            className="w-full bg-[#0F0F0F] border border-[#1C1C1C] rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder:text-[#666] outline-none focus:border-[#C6A66B]"
+          />
+        </div>
+      </div>
       {error && (
         <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2">
           {error}
@@ -1636,12 +1683,12 @@ function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
                 : 'bg-[#0F0F0F] border-[#1C1C1C] text-[#A1A1A1]'
             }`}
           >
-            {s} ({countFor(s)})
+            {s === 'All' ? 'All' : orderStatusLabel(s)} ({countFor(s)})
           </button>
         ))}
       </div>
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
-        <table className="w-full text-xs min-w-[920px]">
+        <table className="w-full text-xs min-w-[960px]">
           <thead className="bg-[#141414] text-[#A1A1A1]">
             <tr>
               <th className="text-left p-3">Order ID</th>
@@ -1665,13 +1712,13 @@ function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
             ) : visible.length === 0 ? (
               <tr>
                 <td colSpan={9} className="p-8 text-center text-[#A1A1A1]">
-                  No orders found.
+                  {search.trim() ? 'No orders match your search.' : 'No orders found.'}
                 </td>
               </tr>
             ) : (
               visible.map((o) => (
                 <tr key={o.id} className="border-t border-[#1C1C1C]">
-                  <td className="p-3">{o.id}</td>
+                  <td className="p-3 font-mono">{o.orderCode || o.id}</td>
                   <td>{o.customerName}</td>
                   <td>
                     {o.paymentMethod}
@@ -1682,7 +1729,7 @@ function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
                   <td>{formatINR(o.total)}</td>
                   <td>
                     <span className={`px-2 py-1 text-[10px] rounded capitalize ${statusClass(o.status)}`}>
-                      {o.status}
+                      {orderStatusLabel(o.status)}
                     </span>
                   </td>
                   <td>{formatDate(o.createdAt)}</td>
@@ -1705,19 +1752,165 @@ function AdminOrders({ onQueueChanged }: { onQueueChanged?: () => void }) {
   )
 }
 
+const TARGET_META: Record<
+  OrderStatusTarget,
+  {
+    label: string
+    confirmLabel: string
+    variant: 'primary' | 'danger' | 'success' | 'warning'
+    classes: string
+  }
+> = {
+  packed: {
+    label: 'Mark as Packed',
+    confirmLabel: 'Mark Packed',
+    variant: 'primary',
+    classes: 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500/40'
+  },
+  shipped: {
+    label: 'Mark as Shipped',
+    confirmLabel: 'Mark Shipped',
+    variant: 'primary',
+    classes: 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-500/40'
+  },
+  delivered: {
+    label: 'Mark as Delivered',
+    confirmLabel: 'Mark Delivered',
+    variant: 'success',
+    classes: 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500/40'
+  },
+  cancelled: {
+    label: 'Cancel Order',
+    confirmLabel: 'Cancel Order',
+    variant: 'danger',
+    classes: 'bg-transparent hover:bg-red-500/10 text-red-400 border-red-500/40'
+  },
+  refunded: {
+    label: 'Mark as Refunded',
+    confirmLabel: 'Mark Refunded',
+    variant: 'warning',
+    classes: 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40'
+  }
+}
+
+const DELIVERY_BADGE_STYLES: Record<string, string> = {
+  emerald: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+  amber: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+  red: 'bg-red-500/15 text-red-400 border-red-500/30',
+  slate: 'bg-white/5 text-[#A1A1A1] border-[#2A2A2A]'
+}
+
 function AdminOrderDetail({
   order,
   onBack,
+  onOrderUpdated,
   onQueueChanged
 }: {
   order: OrderRecord
   onBack: () => void
+  onOrderUpdated?: (order: OrderRecord) => void
   onQueueChanged?: () => void
 }) {
   const dialog = useDialog()
   const toast = useToast()
+  const [busy, setBusy] = useState(false)
   const [queuing, setQueuing] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [carrier, setCarrier] = useState(order.trackingCarrier || '')
+  const [tracking, setTracking] = useState(order.trackingNumber || '')
+  const [lastNotification, setLastNotification] = useState<NotificationRecord | null>(null)
   const items = order.items ?? []
+  const code = order.orderCode || order.id
+  const currentStatus = normalizeOrderStatus(order.status)
+  const stageIdx = orderStageIndex(order.status)
+  const targets = nextOrderStatuses(order.status)
+  const canShip = targets.includes('shipped')
+  const stageDates: Array<string | null | undefined> = [
+    order.createdAt,
+    order.packedAt,
+    order.shippedAt,
+    order.deliveredAt
+  ]
+  const isClosed = currentStatus === 'cancelled' || currentStatus === 'refunded'
+
+  const handleStatusAction = async (target: OrderStatusTarget) => {
+    const meta = TARGET_META[target]
+    const preview = buildOrderStatusPreview(
+      {
+        orderCode: code,
+        customerName: order.customerName,
+        total: order.total,
+        trackingCarrier: target === 'shipped' ? carrier : '',
+        trackingNumber: target === 'shipped' ? tracking : ''
+      },
+      target
+    )
+    const deliveryNote = order.email
+      ? `An email will also be sent to ${order.email}.`
+      : 'No customer email is on file, so this update will appear in the customer account in-app only.'
+    const ok = await dialog.confirm({
+      title: `${meta.label}?`,
+      message: `Order ${code} will be marked as ${orderStatusLabel(target)}.\n\nCustomer message:\n"${preview.title}"\n${preview.message}\n\n${deliveryNote}`,
+      confirmLabel: meta.confirmLabel,
+      cancelLabel: 'Cancel',
+      variant: meta.variant
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      const res = await updateOrderStatus({
+        orderCode: code,
+        status: target,
+        ...(target === 'shipped'
+          ? {
+              trackingCarrier: carrier.trim() || undefined,
+              trackingNumber: tracking.trim() || undefined
+            }
+          : {})
+      })
+      onOrderUpdated?.(res.order)
+      setLastNotification(res.notification)
+      if (target === 'shipped') {
+        setCarrier(res.order.trackingCarrier || '')
+        setTracking(res.order.trackingNumber || '')
+      }
+      const email = res.notification.delivery?.email
+      if (email?.status === 'sent') {
+        toast.success(
+          `Order marked ${orderStatusLabel(target)}`,
+          `Customer email sent${email.to ? ` to ${email.to}` : ''}.`
+        )
+      } else {
+        toast.warning(
+          `Order marked ${orderStatusLabel(target)}`,
+          `In-app notification saved. ${email?.reason || 'Email was not sent.'}`
+        )
+      }
+    } catch (err) {
+      toast.error('Could not update order', err instanceof Error ? err.message : undefined)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleResend = async () => {
+    if (!lastNotification || lastNotification.audience === 'all') return
+    setResending(true)
+    try {
+      const res = await reviewNotification(lastNotification.id, 'resend')
+      setLastNotification(res.notification)
+      const email = res.notification.delivery?.email
+      if (email?.status === 'sent') {
+        toast.success('Email resent', email.to ? `Sent to ${email.to}.` : 'Customer email sent.')
+      } else {
+        toast.warning('Email not sent', email?.reason || 'The email provider did not accept the message.')
+      }
+    } catch (err) {
+      toast.error('Could not resend email', err instanceof Error ? err.message : undefined)
+    } finally {
+      setResending(false)
+    }
+  }
 
   const handleQueueOrderUpdate = async () => {
     if (!order.email && !order.phone) {
@@ -1726,7 +1919,7 @@ function AdminOrderDetail({
     }
     const ok = await dialog.confirm({
       title: 'Queue customer order update?',
-      message: `Draft a status update notification for order ${order.orderCode || order.id} (${order.status})? It will wait in the Notifications panel for your approval before sending.`,
+      message: `Draft a status update notification for order ${code} (${orderStatusLabel(order.status)})? It will wait in the Notifications panel for your approval before sending.`,
       confirmLabel: 'Queue for Approval',
       cancelLabel: 'Cancel',
       variant: 'primary'
@@ -1740,9 +1933,9 @@ function AdminOrderDetail({
         recipientEmail: order.email || null,
         recipientPhone: order.phone || null,
         recipientName: order.customerName || null,
-        title: `Order ${order.orderCode || order.id} — ${order.status.toUpperCase()}`,
-        message: `Hi ${order.customerName || 'Customer'}, your order ${order.orderCode || order.id} is currently marked as "${order.status}". Total: ${formatINR(order.total)}.`,
-        metadata: { orderId: order.id, status: order.status }
+        title: `Order ${code} — ${orderStatusLabel(order.status).toUpperCase()}`,
+        message: `Hi ${order.customerName || 'Customer'}, your order ${code} is currently marked as "${orderStatusLabel(order.status)}". Total: ${formatINR(order.total)}.`,
+        metadata: { orderId: order.id, orderCode: code, status: currentStatus }
       })
       onQueueChanged?.()
       toast.success('Queued for approval', 'Open Notifications to review and confirm sending.')
@@ -1752,6 +1945,10 @@ function AdminOrderDetail({
       setQueuing(false)
     }
   }
+
+  const deliverySummary = lastNotification
+    ? describeEmailDelivery(lastNotification.delivery?.email)
+    : null
 
   return (
     <div>
@@ -1763,7 +1960,7 @@ function AdminOrderDetail({
         <ChevronRight className="w-4 h-4 rotate-180" /> Orders
       </button>
       <div className="flex flex-wrap gap-3 justify-between items-center">
-        <h1 className="bebas text-[24px]">ORDER {order.id}</h1>
+        <h1 className="bebas text-[24px]">ORDER {code}</h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -1775,10 +1972,163 @@ function AdminOrderDetail({
             {queuing ? 'Queuing…' : 'Notify Customer (Approval)'}
           </button>
           <span className={`px-3 py-1 text-xs capitalize rounded ${statusClass(order.status)}`}>
-            {order.status}
+            {orderStatusLabel(order.status)}
           </span>
         </div>
       </div>
+
+      {/* Fulfilment progress */}
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-4 sm:p-5 mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h3 className="text-xs tracking-[0.15em]">FULFILMENT STATUS</h3>
+          {isClosed && (
+            <span className="text-[11px] text-red-400">
+              {orderStatusLabel(order.status)}
+              {order.cancelledAt ? ` on ${formatDate(order.cancelledAt)}` : ''}
+            </span>
+          )}
+        </div>
+        <div className="flex items-start gap-1 sm:gap-2">
+          {ORDER_STAGES.map((stage, i) => {
+            const reached = stageIdx >= i
+            const current = stageIdx === i
+            return (
+              <div key={stage} className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <div
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 border ${
+                      reached
+                        ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                        : 'bg-[#141414] text-[#666] border-[#2A2A2A]'
+                    } ${current ? 'ring-2 ring-[#C6A66B]/40' : ''}`}
+                  >
+                    {reached ? <Check className="w-3.5 h-3.5" /> : i + 1}
+                  </div>
+                  {i < ORDER_STAGES.length - 1 && (
+                    <div
+                      className={`h-[2px] flex-1 rounded-full ${
+                        stageIdx > i ? 'bg-[#C6A66B]' : 'bg-[#222]'
+                      }`}
+                    />
+                  )}
+                </div>
+                <div className={`mt-2 text-[11px] font-medium ${reached ? 'text-white' : 'text-[#666]'}`}>
+                  {stage}
+                </div>
+                <div className="text-[10px] text-[#777] mt-0.5">
+                  {reached && stageDates[i] ? formatDate(stageDates[i] || undefined) : '—'}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Next actions */}
+        <div className="mt-5 border-t border-[#1C1C1C] pt-4">
+          {targets.length === 0 ? (
+            <p className="text-[11px] text-[#777]">
+              This order is {orderStatusLabel(order.status).toLowerCase()} and cannot be moved further.
+            </p>
+          ) : (
+            <>
+              {canShip && (
+                <div className="grid sm:grid-cols-2 gap-3 mb-3">
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-wider text-[#A1A1A1] mb-1">
+                      Courier partner
+                    </label>
+                    <select
+                      value={carrier}
+                      onChange={(e) => setCarrier(e.target.value)}
+                      className="w-full bg-[#141414] border border-[#2A2A2A] rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-[#C6A66B]"
+                    >
+                      <option value="">Select courier (optional)</option>
+                      {COURIER_OPTIONS.map((c) => (
+                        <option key={c.key} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                      {carrier && !COURIER_OPTIONS.some((c) => c.name === carrier) && (
+                        <option value={carrier}>{carrier}</option>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-wider text-[#A1A1A1] mb-1">
+                      Tracking number (optional)
+                    </label>
+                    <input
+                      value={tracking}
+                      onChange={(e) => setTracking(e.target.value)}
+                      maxLength={120}
+                      placeholder="e.g. ST123456789IN"
+                      className="w-full bg-[#141414] border border-[#2A2A2A] rounded-lg px-3 py-2 text-xs text-white placeholder:text-[#555] outline-none focus:border-[#C6A66B]"
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {targets.map((target) => {
+                  const meta = TARGET_META[target]
+                  return (
+                    <button
+                      key={target}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStatusAction(target)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-50 ${meta.classes}`}
+                    >
+                      {target === 'shipped' && <Truck className="w-3.5 h-3.5" />}
+                      {meta.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-[10.5px] text-[#777] mt-2">
+                You will preview the exact customer message before it is sent. Packed, Shipped, Delivered and
+                cancellation updates notify the customer in-app and by email when a customer email is on file.
+              </p>
+            </>
+          )}
+        </div>
+
+        {/* Last automatic notification result */}
+        {lastNotification && deliverySummary && (
+          <div className="mt-4 rounded-lg border border-[#1C1C1C] bg-[#141414] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-[#A1A1A1]">
+                Sent for this update: <span className="text-white font-medium">{lastNotification.title}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                    DELIVERY_BADGE_STYLES[deliverySummary.tone] || DELIVERY_BADGE_STYLES.slate
+                  }`}
+                >
+                  {deliverySummary.label}
+                </span>
+                {!isEmailSent(lastNotification.delivery) &&
+                  lastNotification.recipientEmail &&
+                  lastNotification.audience !== 'all' && (
+                    <button
+                      type="button"
+                      disabled={resending}
+                      onClick={() => void handleResend()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#C6A66B]/40 text-[10px] font-semibold text-[#E4C284] hover:bg-[#C6A66B]/10 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${resending ? 'animate-spin' : ''}`} />
+                      {resending ? 'Resending…' : 'Resend email'}
+                    </button>
+                  )}
+              </div>
+            </div>
+            {deliverySummary.detail && (
+              <p className="text-[10.5px] text-[#888] mt-1.5 leading-relaxed">{deliverySummary.detail}</p>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="grid lg:grid-cols-3 gap-4 mt-4">
         <div className="lg:col-span-2 bg-[#0F0F0F] border border-[#1C1C1C] p-5">
           <h3 className="text-xs tracking-[0.15em] mb-3">ORDERED ITEMS</h3>
@@ -1859,6 +2209,28 @@ function AdminOrderDetail({
               <span className="text-[#A1A1A1]">Placed {formatDate(order.createdAt)}</span>
             </div>
           </div>
+          {(order.trackingCarrier || order.trackingNumber) && (
+            <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5">
+              <h3 className="text-xs tracking-[0.15em] mb-2">SHIPMENT TRACKING</h3>
+              <div className="text-xs space-y-1">
+                {order.trackingCarrier && (
+                  <div>
+                    <span className="text-[#A1A1A1]">Courier: </span>
+                    {order.trackingCarrier}
+                  </div>
+                )}
+                {order.trackingNumber && (
+                  <div>
+                    <span className="text-[#A1A1A1]">Tracking No: </span>
+                    <span className="font-mono">{order.trackingNumber}</span>
+                  </div>
+                )}
+                {order.shippedAt && (
+                  <div className="text-[#A1A1A1]">Shipped {formatDate(order.shippedAt)}</div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

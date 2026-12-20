@@ -103,15 +103,48 @@ create table if not exists public.orders (
   tax numeric default 0,
   total numeric not null,
   coupon_code text,
-  status text default 'confirmed' check (status in ('confirmed','processing','shipped','delivered','cancelled','refunded')),
+  status text default 'confirmed' check (status in ('confirmed','processing','packed','shipped','delivered','cancelled','refunded')),
   idempotency_key text,
+  packed_at timestamptz,
+  shipped_at timestamptz,
+  delivered_at timestamptz,
+  cancelled_at timestamptz,
+  tracking_carrier text,
+  tracking_number text,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
 alter table public.orders add column if not exists idempotency_key text;
+alter table public.orders add column if not exists packed_at timestamptz;
+alter table public.orders add column if not exists shipped_at timestamptz;
+alter table public.orders add column if not exists delivered_at timestamptz;
+alter table public.orders add column if not exists cancelled_at timestamptz;
+alter table public.orders add column if not exists tracking_carrier text;
+alter table public.orders add column if not exists tracking_number text;
 create unique index if not exists orders_idempotency_key_uidx
   on public.orders (idempotency_key) where idempotency_key is not null;
+
+-- Upgrade older databases so 'packed' becomes a valid fulfilment status.
+do $$
+begin
+  if exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.orders'::regclass
+      and conname = 'orders_status_check'
+      and pg_get_constraintdef(oid) not like '%packed%'
+  ) then
+    alter table public.orders drop constraint orders_status_check;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.orders'::regclass
+      and conname = 'orders_status_check'
+  ) then
+    alter table public.orders add constraint orders_status_check
+      check (status in ('confirmed','processing','packed','shipped','delivered','cancelled','refunded'));
+  end if;
+end $$;
 
 -- ------------------------------------------------------------
 -- Order items
@@ -206,10 +239,21 @@ create table if not exists public.notifications (
   audience text not null default 'customer' check (audience in ('customer','all')),
   status text not null default 'pending' check (status in ('pending','approved','rejected')),
   metadata jsonb not null default '{}'::jsonb,
+  order_code text,
+  delivery jsonb not null default '{}'::jsonb,
+  sent_at timestamptz,
   created_at timestamptz not null default now(),
   reviewed_at timestamptz,
   reviewed_by text
 );
+
+-- Upgrade an existing notifications table (safe to re-run).
+alter table public.notifications add column if not exists order_code text;
+alter table public.notifications add column if not exists delivery jsonb not null default '{}'::jsonb;
+alter table public.notifications add column if not exists sent_at timestamptz;
+
+create index if not exists notifications_recipient_email_idx on public.notifications (lower(recipient_email));
+create index if not exists notifications_order_code_idx on public.notifications (order_code);
 
 -- ------------------------------------------------------------
 -- Admin audit log

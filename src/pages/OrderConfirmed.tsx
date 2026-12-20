@@ -85,7 +85,8 @@ export default function OrderConfirmed() {
           </div>
         </div>
         <p className="text-xs text-slate-500 mt-4">
-          Your bag has been cleared. Track this order anytime from My Account.
+          Your bag has been cleared. Track this order anytime with your order code and checkout phone or
+          email.
         </p>
         <div className="grid grid-cols-2 gap-3 mt-6">
           <Link
@@ -95,7 +96,7 @@ export default function OrderConfirmed() {
             Continue Shopping
           </Link>
           <Link
-            to="/account"
+            to={`/track?code=${encodeURIComponent(order.id)}`}
             className="inline-flex items-center justify-center gap-1.5 bg-rose-600 text-white rounded-xl py-3 text-sm font-bold hover:bg-rose-700 transition-colors"
           >
             Track Order <ArrowRight className="w-4 h-4" />

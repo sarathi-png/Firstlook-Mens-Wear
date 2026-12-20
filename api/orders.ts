@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import crypto from 'node:crypto'
+import { z } from 'zod'
 import {
   sendJson,
   validateBody,
@@ -11,6 +12,7 @@ import {
   getBearerToken,
   isProduction,
   verifyToken,
+  requireAdmin,
   type ApiRequest
 } from './_utils.js'
 import { clientIp } from './_utils.js'
@@ -26,6 +28,16 @@ import {
   normalizeRuleOptions,
   type DeliverySettings
 } from './_storeRules.js'
+import {
+  attemptNotificationDelivery,
+  buildOrderStatusNotification,
+  ensureNotificationsSchema,
+  mapNotificationRow,
+  memoryNotifications,
+  type NotificationDelivery,
+  type NotificationRecord,
+  type OrderUpdateTarget
+} from './_notify.js'
 
 const neonConfigured = () => Boolean(pool)
 
@@ -36,19 +48,27 @@ function parseOrderDateParam(raw: string | null): { value: Date | null; invalid:
   return { value: parsed, invalid: false }
 }
 
-/* In-memory fallback store (used when Neon is not configured).
-   In production, replace with Neon queries using the pool in api/_db.ts. */
-const orders: Array<{
+/* In-memory fallback store (used only when Neon is not configured / local dev). */
+type OrderItemDto = {
+  productId: string | null
+  name: string
+  sku: string | null
+  size: string
+  qty: number
+  price: number
+}
+
+type OrderDto = {
   id: string
-  order_code: string
+  orderCode: string
   customerName: string
   phone: string
-  email?: string
+  email: string | null
   address: string
   city: string
   pinCode: string
-  paymentMethod: 'UPI' | 'COD' | 'ONLINE'
-  items: Array<{ productId: string; name: string; size: string; qty: number; price: number }>
+  paymentMethod: string
+  paymentStatus: string
   subtotal: number
   discount: number
   delivery: number
@@ -56,7 +76,228 @@ const orders: Array<{
   coupon?: string
   status: string
   createdAt: string
-}> = []
+  packedAt: string | null
+  shippedAt: string | null
+  deliveredAt: string | null
+  cancelledAt: string | null
+  trackingCarrier: string | null
+  trackingNumber: string | null
+  items: OrderItemDto[]
+}
+
+const orders: OrderDto[] = []
+
+/**
+ * Reads the order row as JSON plus its items. Using to_jsonb keeps GET/track
+ * working even before the optional fulfilment columns have been added.
+ */
+const ORDER_SELECT_SQL = `
+  SELECT to_jsonb(o) AS data,
+         COALESCE((
+           SELECT json_agg(
+             json_build_object(
+               'productId', oi.product_id,
+               'name', oi.product_name,
+               'sku', oi.sku,
+               'size', oi.size,
+               'qty', oi.qty,
+               'price', oi.unit_price
+             ) ORDER BY oi.created_at, oi.id
+           )
+           FROM public.order_items oi
+           WHERE oi.order_id = o.id
+         ), '[]'::json) AS items
+  FROM public.orders o
+`
+
+function toIso(value: unknown): string {
+  const d = value ? new Date(String(value)) : null
+  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : new Date().toISOString()
+}
+
+function toIsoOrNull(value: unknown): string | null {
+  if (value == null || value === '') return null
+  const d = new Date(String(value))
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+function textOrNull(value: unknown): string | null {
+  if (value == null) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+function mapOrderItems(raw: unknown): OrderItemDto[] {
+  if (!Array.isArray(raw)) return []
+  return (raw as Array<Record<string, unknown>>).map((item) => ({
+    productId: item.productId != null ? String(item.productId) : null,
+    name: String(item.name ?? ''),
+    sku: item.sku != null ? String(item.sku) : null,
+    size: item.size != null ? String(item.size) : '',
+    qty: Number(item.qty ?? 0),
+    price: Number(item.price ?? 0)
+  }))
+}
+
+function mapOrderDto(data: Record<string, unknown>, items: unknown): OrderDto {
+  const orderCode = String(data.order_code ?? data.id ?? '')
+  return {
+    id: orderCode,
+    orderCode,
+    customerName: String(data.customer_name ?? ''),
+    phone: String(data.phone ?? ''),
+    email: textOrNull(data.email),
+    address: String(data.address ?? ''),
+    city: String(data.city ?? ''),
+    pinCode: String(data.pin_code ?? ''),
+    paymentMethod: String(data.payment_method ?? 'COD'),
+    paymentStatus: String(data.payment_status ?? 'pending'),
+    subtotal: Number(data.subtotal ?? 0),
+    discount: Number(data.discount ?? 0),
+    delivery: Number(data.delivery ?? 0),
+    total: Number(data.total ?? 0),
+    coupon: textOrNull(data.coupon_code) ?? undefined,
+    status: String(data.status ?? 'confirmed'),
+    createdAt: toIso(data.created_at),
+    packedAt: toIsoOrNull(data.packed_at),
+    shippedAt: toIsoOrNull(data.shipped_at),
+    deliveredAt: toIsoOrNull(data.delivered_at),
+    cancelledAt: toIsoOrNull(data.cancelled_at),
+    trackingCarrier: textOrNull(data.tracking_carrier),
+    trackingNumber: textOrNull(data.tracking_number),
+    items: mapOrderItems(items)
+  }
+}
+
+function mapTrackedOrder(data: Record<string, unknown>, items: unknown): Record<string, unknown> {
+  const orderCode = String(data.order_code ?? '')
+  return {
+    id: orderCode,
+    orderCode,
+    status: String(data.status ?? 'confirmed'),
+    createdAt: toIso(data.created_at),
+    packedAt: toIsoOrNull(data.packed_at),
+    shippedAt: toIsoOrNull(data.shipped_at),
+    deliveredAt: toIsoOrNull(data.delivered_at),
+    cancelledAt: toIsoOrNull(data.cancelled_at),
+    paymentMethod: String(data.payment_method ?? 'COD'),
+    subtotal: Number(data.subtotal ?? 0),
+    discount: Number(data.discount ?? 0),
+    delivery: Number(data.delivery ?? 0),
+    total: Number(data.total ?? 0),
+    city: textOrNull(data.city),
+    trackingCarrier: textOrNull(data.tracking_carrier),
+    trackingNumber: textOrNull(data.tracking_number),
+    items: mapOrderItems(items)
+  }
+}
+
+/* ---------------------------------------------------------------- Status workflow */
+
+const ORDER_UPDATE_TARGETS = ['packed', 'shipped', 'delivered', 'cancelled', 'refunded'] as const
+type OrderUpdateInput = {
+  orderCode: string
+  status: OrderUpdateTarget
+  trackingCarrier?: string
+  trackingNumber?: string
+}
+
+const OrderStatusUpdateSchema = z.object({
+  orderCode: z.string().trim().min(3).max(40),
+  status: z.enum(ORDER_UPDATE_TARGETS),
+  trackingCarrier: z.string().trim().max(80).optional(),
+  trackingNumber: z.string().trim().max(120).optional()
+})
+
+const STATUS_LABELS: Record<string, string> = {
+  confirmed: 'Confirmed',
+  packed: 'Packed',
+  shipped: 'Shipped',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled',
+  refunded: 'Refunded'
+}
+
+/** Legacy `processing` rows are treated as Packed. */
+function normalizeStoredStatus(raw: string): string {
+  const status = (raw || '').trim().toLowerCase()
+  return status === 'processing' ? 'packed' : status
+}
+
+function statusLabel(status: string): string {
+  return STATUS_LABELS[status] || status
+}
+
+const ORDER_TRANSITIONS: Record<string, string[]> = {
+  confirmed: ['packed', 'cancelled'],
+  packed: ['shipped', 'cancelled'],
+  shipped: ['delivered'],
+  delivered: ['refunded'],
+  cancelled: [],
+  refunded: []
+}
+
+function transitionError(current: string, target: string): string | null {
+  if (current === target) return `Order is already marked as ${statusLabel(target)}.`
+  const allowed = ORDER_TRANSITIONS[current] || []
+  if (!allowed.includes(target)) {
+    if (current === 'cancelled' || current === 'refunded') {
+      return `This order is ${statusLabel(current).toLowerCase()} and can no longer be updated.`
+    }
+    return `An order that is ${statusLabel(current).toLowerCase()} cannot be marked as ${statusLabel(target).toLowerCase()}.`
+  }
+  return null
+}
+
+function normalizeOrderCode(raw: string): string | null {
+  let code = (raw || '').trim().toUpperCase().replace(/\s+/g, '')
+  if (!code) return null
+  if (!code.startsWith('#')) code = `#${code}`
+  return /^#FL-\d{4}-\d{6}$/.test(code) ? code : null
+}
+
+let orderTrackingSchemaReady: Promise<void> | null = null
+
+/** Adds fulfilment columns and allows `packed` on databases created before it. */
+function ensureOrderTrackingSchema(): Promise<void> {
+  if (!orderTrackingSchemaReady) {
+    orderTrackingSchemaReady = (async () => {
+      await query(
+        `ALTER TABLE public.orders
+           ADD COLUMN IF NOT EXISTS packed_at timestamptz,
+           ADD COLUMN IF NOT EXISTS shipped_at timestamptz,
+           ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
+           ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+           ADD COLUMN IF NOT EXISTS tracking_carrier text,
+           ADD COLUMN IF NOT EXISTS tracking_number text`
+      )
+      try {
+        await query(
+          `DO $$
+           BEGIN
+             IF to_regclass('public.orders') IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM pg_constraint
+               WHERE conrelid = 'public.orders'::regclass
+                 AND conname = 'orders_status_check'
+                 AND pg_get_constraintdef(oid) LIKE '%packed%'
+             ) THEN
+               ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;
+               ALTER TABLE public.orders ADD CONSTRAINT orders_status_check
+                 CHECK (status IN ('confirmed','processing','packed','shipped','delivered','cancelled','refunded'));
+             END IF;
+           END $$;`
+        )
+      } catch (err) {
+        /* Two cold starts may race to add the constraint; one winning is enough. */
+        if ((err as { code?: string }).code !== '42710') throw err
+      }
+    })().catch((err) => {
+      orderTrackingSchemaReady = null
+      throw err
+    })
+  }
+  return orderTrackingSchemaReady
+}
 
 export default async function handler(
   req: ApiRequest,
@@ -74,6 +315,13 @@ export default async function handler(
     return
   }
 
+  const url = new URL(req.url || '/', 'http://localhost')
+
+  if (req.method === 'GET' && url.searchParams.get('resource') === 'track') {
+    await handleTrackOrder(req, res, url, ip)
+    return
+  }
+
   if (req.method === 'GET') {
     const token = getBearerToken(req)
     const decoded = token ? verifyToken(token) : null
@@ -83,7 +331,6 @@ export default async function handler(
     }
     const isAdmin = decoded.role === 'admin'
     const email = String(decoded.email || '').toLowerCase()
-    const url = new URL(req.url || '/', 'http://localhost')
     const rawLimit =
       parseInt(url.searchParams.get('limit') || req.headers['x-limit']?.toString() || '50', 10) || 50
     /* Admins can pull larger date-bounded sets for the sales report export. */
@@ -98,34 +345,28 @@ export default async function handler(
       sendJson(res, 400, { error: '"from" must be earlier than "to"' })
       return
     }
+    const qRaw = isAdmin ? (url.searchParams.get('q') || '').trim().slice(0, 100) : ''
+    const qLower = qRaw.toLowerCase()
+    const qDigits = qRaw.replace(/\D/g, '')
 
     if (neonConfigured()) {
       try {
-        const selectSql = `
-          SELECT o.id, o.order_code, o.customer_name, o.phone, o.email, o.address, o.city,
-                 o.pin_code, o.payment_method, o.payment_status, o.subtotal, o.discount,
-                 o.delivery, o.total, o.coupon_code, o.status, o.created_at,
-                 COALESCE(
-                   json_agg(
-                     json_build_object(
-                       'productId', oi.product_id,
-                       'name', oi.product_name,
-                       'sku', oi.sku,
-                       'size', oi.size,
-                       'qty', oi.qty,
-                       'price', oi.unit_price
-                     )
-                   ) FILTER (WHERE oi.id IS NOT NULL),
-                   '[]'
-                 ) AS items
-          FROM public.orders o
-          LEFT JOIN public.order_items oi ON oi.order_id = o.id
-        `
         const conditions: string[] = []
         const params: unknown[] = []
         if (!isAdmin) {
           params.push(email)
           conditions.push(`lower(o.email) = $${params.length}`)
+        } else if (qRaw) {
+          params.push(qLower)
+          const qParam = `$${params.length}`
+          params.push(qDigits)
+          const digitsParam = `$${params.length}`
+          conditions.push(
+            `(strpos(lower(o.order_code), ${qParam}) > 0
+              OR strpos(lower(o.customer_name), ${qParam}) > 0
+              OR strpos(lower(COALESCE(o.email, '')), ${qParam}) > 0
+              OR (${digitsParam} <> '' AND strpos(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), ${digitsParam}) > 0))`
+          )
         }
         if (fromParam.value) {
           params.push(fromParam.value.toISOString())
@@ -138,42 +379,15 @@ export default async function handler(
         params.push(limit)
         const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
         const dbRes = await query(
-          `${selectSql}
+          `${ORDER_SELECT_SQL}
            ${whereSql}
-           GROUP BY o.id
            ORDER BY o.created_at DESC LIMIT $${params.length}`,
           params
         )
-        const orders = (dbRes.rows as Array<Record<string, unknown>>).map((row) => ({
-          id: row.order_code,
-          orderCode: row.order_code,
-          customerName: row.customer_name,
-          phone: row.phone,
-          email: row.email,
-          address: row.address,
-          city: row.city,
-          pinCode: row.pin_code,
-          paymentMethod: row.payment_method,
-          paymentStatus: row.payment_status,
-          subtotal: Number(row.subtotal ?? 0),
-          discount: Number(row.discount ?? 0),
-          delivery: Number(row.delivery ?? 0),
-          total: Number(row.total ?? 0),
-          coupon: row.coupon_code ?? undefined,
-          status: row.status,
-          createdAt: row.created_at,
-          items: Array.isArray(row.items)
-            ? (row.items as Array<Record<string, unknown>>).map((item) => ({
-                productId: item.productId ?? null,
-                name: item.name ?? '',
-                sku: item.sku ?? null,
-                size: item.size ?? '',
-                qty: Number(item.qty ?? 0),
-                price: Number(item.price ?? 0)
-              }))
-            : []
-        }))
-        sendJson(res, 200, { orders, storage: 'neon' })
+        const orderList = (dbRes.rows as Array<{ data: Record<string, unknown>; items: unknown }>).map(
+          (row) => mapOrderDto(row.data || {}, row.items)
+        )
+        sendJson(res, 200, { orders: orderList, storage: 'neon' })
         return
       } catch (err) {
         console.error('[api/orders] GET failed, falling back to memory:', err)
@@ -185,32 +399,61 @@ export default async function handler(
     const memoryOrders = orders
       .filter((o) => {
         if (!isAdmin && (o.email || '').toLowerCase() !== email) return false
+        if (isAdmin && qRaw) {
+          const hay = `${o.orderCode} ${o.customerName} ${o.email || ''}`.toLowerCase()
+          const phoneDigits = (o.phone || '').replace(/\D/g, '')
+          const matchesText = hay.includes(qLower)
+          const matchesPhone = Boolean(qDigits) && phoneDigits.includes(qDigits)
+          if (!matchesText && !matchesPhone) return false
+        }
         const created = new Date(o.createdAt).getTime()
         if (fromMs != null && !(created >= fromMs)) return false
         if (toMs != null && !(created < toMs)) return false
         return true
       })
       .slice(0, limit)
-      .map((o) => ({
-        id: o.order_code,
-        orderCode: o.order_code,
-        customerName: o.customerName,
-        phone: o.phone,
-        email: o.email,
-        address: o.address,
-        city: o.city,
-        pinCode: o.pinCode,
-        paymentMethod: o.paymentMethod,
-        subtotal: o.subtotal,
-        discount: o.discount,
-        delivery: o.delivery,
-        total: o.total,
-        coupon: o.coupon,
-        status: o.status,
-        createdAt: o.createdAt,
-        items: o.items
-      }))
+      .map((o) => ({ ...o, items: o.items.map((item) => ({ ...item })) }))
     sendJson(res, 200, { orders: memoryOrders, storage: 'memory' })
+    return
+  }
+
+  if (req.method === 'PATCH') {
+    const auth = requireAdmin(req)
+    if (!auth.ok) {
+      sendJson(res, auth.status, { error: auth.error })
+      return
+    }
+    if (isProduction() && !neonConfigured()) {
+      sendJson(res, 503, { error: 'Orders are temporarily unavailable' })
+      return
+    }
+    const validation = await validateBody(req, OrderStatusUpdateSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const body = validation.data as OrderUpdateInput
+    const orderCode = normalizeOrderCode(body.orderCode)
+    if (!orderCode) {
+      sendJson(res, 400, { error: 'Enter a valid order code (e.g. #FL-2026-227521).' })
+      return
+    }
+    const carrier = (body.trackingCarrier || '').trim()
+    const tracking = (body.trackingNumber || '').trim()
+    try {
+      const result = neonConfigured()
+        ? await updateOrderStatusNeon(orderCode, body.status, carrier, tracking)
+        : await updateOrderStatusMemory(orderCode, body.status, carrier, tracking)
+      sendJson(res, 200, result)
+    } catch (err) {
+      if (err instanceof OrderError) {
+        sendJson(res, err.status, { error: err.message })
+      } else {
+        console.error('[api/orders] PATCH failed:', err)
+        sendJson(res, 502, { error: 'Could not update the order. Please try again.' })
+      }
+    }
     return
   }
 
@@ -273,22 +516,45 @@ export default async function handler(
     }).fee
     const total = Math.max(0, subtotal - discount + delivery)
     const orderCode = newOrderCode()
+    const createdAt = new Date().toISOString()
     orders.unshift({
-      id: crypto.randomUUID(),
-      order_code: orderCode,
-      ...body,
+      id: orderCode,
+      orderCode,
+      customerName: body.customerName.trim(),
+      phone: body.phone.trim(),
+      email: body.email ? String(body.email) : null,
+      address: `${body.address.trim()}, ${body.city.trim()} ${body.pinCode.trim()}`,
+      city: body.city.trim(),
+      pinCode: body.pinCode.trim(),
+      paymentMethod: body.paymentMethod,
+      paymentStatus: 'pending',
       subtotal,
       discount,
       delivery,
       total,
+      coupon: code || undefined,
       status: 'confirmed',
-      createdAt: new Date().toISOString()
-    } as never)
+      createdAt,
+      packedAt: null,
+      shippedAt: null,
+      deliveredAt: null,
+      cancelledAt: null,
+      trackingCarrier: null,
+      trackingNumber: null,
+      items: body.items.map((item) => ({
+        productId: item.productId || null,
+        name: item.name,
+        sku: null,
+        size: item.size,
+        qty: item.qty,
+        price: item.price
+      }))
+    })
     const response = {
       order: {
         id: orderCode,
         status: 'confirmed',
-        createdAt: new Date().toISOString(),
+        createdAt,
         paymentMethod: body.paymentMethod,
         total
       },
@@ -594,4 +860,349 @@ async function findByIdempotencyKey(key: string): Promise<OrderResponse | null> 
     },
     storage: 'neon'
   }
+}
+
+/* ===================================================================== */
+/* Order fulfilment + public tracking                                    */
+/* ===================================================================== */
+
+type OrderUpdateResult = {
+  order: OrderDto
+  notification: NotificationRecord
+  delivery: NotificationDelivery
+  storage: 'neon' | 'memory'
+}
+
+async function updateOrderStatusNeon(
+  orderCode: string,
+  target: OrderUpdateTarget,
+  carrier: string,
+  tracking: string
+): Promise<OrderUpdateResult> {
+  await ensureOrderTrackingSchema()
+  await ensureNotificationsSchema()
+
+  const client = await getClient()
+  let updatedOrder: OrderDto | null = null
+  let notificationDraft: NotificationRecord | null = null
+  try {
+    await client.query('BEGIN')
+    const currentRes = await client.query(
+      `SELECT id, order_code, customer_name, email, phone, total, status
+       FROM public.orders WHERE order_code = $1 FOR UPDATE`,
+      [orderCode]
+    )
+    const current = currentRes.rows[0] as
+      | {
+          id: string
+          order_code: string
+          customer_name: string
+          email: string | null
+          phone: string | null
+          total: string | number
+          status: string
+        }
+      | undefined
+    if (!current) throw new OrderError(404, 'Order not found')
+
+    const rawStatus = String(current.status || '').toLowerCase()
+    const currentStatus = normalizeStoredStatus(rawStatus)
+    const problem = transitionError(currentStatus, target)
+    if (problem) throw new OrderError(409, problem)
+
+    const now = new Date()
+    const nowIso = now.toISOString()
+    const sets: string[] = ['status = $2']
+    const params: unknown[] = [current.id, target]
+    const setTimestamp = (column: string) => {
+      params.push(now)
+      sets.push(`${column} = $${params.length}`)
+    }
+
+    if (target === 'packed') {
+      setTimestamp('packed_at')
+    } else if (target === 'shipped') {
+      setTimestamp('shipped_at')
+      params.push(carrier || null)
+      sets.push(`tracking_carrier = $${params.length}`)
+      params.push(tracking || null)
+      sets.push(`tracking_number = $${params.length}`)
+      /* Legacy 'processing' orders were already packed before timestamps existed. */
+      if (rawStatus === 'processing') sets.push('packed_at = COALESCE(packed_at, created_at)')
+    } else if (target === 'delivered') {
+      setTimestamp('delivered_at')
+    } else if (target === 'cancelled') {
+      setTimestamp('cancelled_at')
+    }
+
+    params.push(current.id)
+    await client.query(
+      `UPDATE public.orders SET ${sets.join(', ')} WHERE id = $${params.length}`,
+      params
+    )
+
+    const detailRes = await client.query(`${ORDER_SELECT_SQL} WHERE o.id = $1 LIMIT 1`, [current.id])
+    const detailRow = detailRes.rows[0] as
+      | { data: Record<string, unknown>; items: unknown }
+      | undefined
+    if (!detailRow) throw new Error('Updated order could not be reloaded')
+    updatedOrder = mapOrderDto(detailRow.data || {}, detailRow.items)
+
+    const draft = buildOrderStatusNotification(
+      {
+        orderCode,
+        customerName: String(current.customer_name || ''),
+        total: Number(current.total ?? 0),
+        trackingCarrier: target === 'shipped' ? carrier : '',
+        trackingNumber: target === 'shipped' ? tracking : ''
+      },
+      target
+    )
+    const pendingDelivery: NotificationDelivery = {
+      inApp: { status: 'available' },
+      email: { status: 'pending' }
+    }
+    const ins = await client.query(
+      `INSERT INTO public.notifications
+         (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience,
+          status, metadata, order_code, delivery, created_at, reviewed_at, reviewed_by)
+       VALUES ($1, 'order_update', $2, $3, $4, $5, $6, 'customer',
+               'approved', $7::jsonb, $8, $9::jsonb, $10, $10, 'system: order status')
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        draft.title,
+        draft.message,
+        textOrNull(current.email),
+        textOrNull(current.phone),
+        textOrNull(current.customer_name),
+        JSON.stringify(draft.metadata),
+        orderCode,
+        JSON.stringify(pendingDelivery),
+        nowIso
+      ]
+    )
+    notificationDraft = mapNotificationRow(ins.rows[0] as Record<string, unknown>)
+    await client.query('COMMIT')
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw err
+  } finally {
+    client.release()
+  }
+
+  if (!updatedOrder || !notificationDraft) throw new Error('Order update did not complete')
+  let notification = notificationDraft
+  const delivery = await attemptNotificationDelivery({
+    audience: 'customer',
+    recipientEmail: notification.recipientEmail,
+    recipientName: notification.recipientName,
+    title: notification.title,
+    message: notification.message,
+    metadata: notification.metadata
+  })
+  const sentAt = delivery.email.status === 'sent' ? delivery.email.sentAt || new Date().toISOString() : null
+  try {
+    const upd = await query(
+      `UPDATE public.notifications SET delivery = $1::jsonb, sent_at = $2
+       WHERE id = $3 RETURNING *`,
+      [JSON.stringify(delivery), sentAt, notification.id]
+    )
+    if (upd.rows[0]) notification = mapNotificationRow(upd.rows[0] as Record<string, unknown>)
+    else notification = { ...notification, delivery, sentAt }
+  } catch (err) {
+    console.error('[api/orders] Could not store notification delivery result:', err)
+    notification = { ...notification, delivery, sentAt }
+  }
+
+  return { order: updatedOrder, notification, delivery, storage: 'neon' }
+}
+
+async function updateOrderStatusMemory(
+  orderCode: string,
+  target: OrderUpdateTarget,
+  carrier: string,
+  tracking: string
+): Promise<OrderUpdateResult> {
+  const order = orders.find((o) => o.orderCode === orderCode)
+  if (!order) throw new OrderError(404, 'Order not found')
+
+  const currentStatus = normalizeStoredStatus(order.status)
+  const problem = transitionError(currentStatus, target)
+  if (problem) throw new OrderError(409, problem)
+
+  const now = new Date()
+  const nowIso = now.toISOString()
+  order.status = target
+  if (target === 'packed') {
+    order.packedAt = nowIso
+  } else if (target === 'shipped') {
+    order.shippedAt = nowIso
+    order.trackingCarrier = carrier || null
+    order.trackingNumber = tracking || null
+  } else if (target === 'delivered') {
+    order.deliveredAt = nowIso
+  } else if (target === 'cancelled') {
+    order.cancelledAt = nowIso
+  }
+
+  const draft = buildOrderStatusNotification(
+    {
+      orderCode,
+      customerName: order.customerName,
+      total: order.total,
+      trackingCarrier: target === 'shipped' ? carrier : '',
+      trackingNumber: target === 'shipped' ? tracking : ''
+    },
+    target
+  )
+  const pendingDelivery: NotificationDelivery = {
+    inApp: { status: 'available' },
+    email: { status: 'pending' }
+  }
+  let notification: NotificationRecord = {
+    id: crypto.randomUUID(),
+    type: 'order_update',
+    title: draft.title,
+    message: draft.message,
+    recipientEmail: order.email || null,
+    recipientPhone: order.phone || null,
+    recipientName: order.customerName || null,
+    audience: 'customer',
+    status: 'approved',
+    metadata: draft.metadata,
+    orderCode,
+    delivery: pendingDelivery,
+    createdAt: nowIso,
+    reviewedAt: nowIso,
+    reviewedBy: 'system: order status',
+    sentAt: null
+  }
+  const delivery = await attemptNotificationDelivery({
+    audience: 'customer',
+    recipientEmail: notification.recipientEmail,
+    recipientName: notification.recipientName,
+    title: notification.title,
+    message: notification.message,
+    metadata: notification.metadata
+  })
+  const sentAt = delivery.email.status === 'sent' ? delivery.email.sentAt || new Date().toISOString() : null
+  notification = { ...notification, delivery, sentAt }
+  memoryNotifications.unshift(notification)
+  return {
+    order: { ...order, items: order.items.map((item) => ({ ...item })) },
+    notification,
+    delivery,
+    storage: 'memory'
+  }
+}
+
+function parseTrackContact(
+  raw: string
+): { type: 'email'; value: string } | { type: 'phone'; value: string } | null {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return null
+  if (trimmed.includes('@')) {
+    const em = trimmed.toLowerCase()
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) ? { type: 'email', value: em } : null
+  }
+  const digits = trimmed.replace(/\D/g, '')
+  if (digits.length < 10 || digits.length > 15) return null
+  return { type: 'phone', value: digits.slice(-10) }
+}
+
+function contactMatchesOrder(
+  order: { email?: unknown; phone?: unknown },
+  contact: { type: 'email'; value: string } | { type: 'phone'; value: string }
+): boolean {
+  if (contact.type === 'email') {
+    return String(order.email || '').trim().toLowerCase() === contact.value
+  }
+  return String(order.phone || '').replace(/\D/g, '').slice(-10) === contact.value
+}
+
+async function handleTrackOrder(
+  req: ApiRequest,
+  res: ServerResponse,
+  url: URL,
+  ip: string
+): Promise<void> {
+  const trackLimit = rateLimit(`track:${ip}`, { limit: 12, windowMs: 60_000 })
+  if (!trackLimit.allowed) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((trackLimit.resetAt - Date.now()) / 1000))))
+    sendJson(res, 429, { error: 'Too many tracking attempts. Please wait a minute and try again.' })
+    return
+  }
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Method not allowed' })
+    return
+  }
+  if (isProduction() && !neonConfigured()) {
+    sendJson(res, 503, { error: 'Order tracking is temporarily unavailable' })
+    return
+  }
+
+  const code = normalizeOrderCode(url.searchParams.get('code') || '')
+  const contact = parseTrackContact(url.searchParams.get('contact') || '')
+  if (!code || !contact) {
+    sendJson(res, 400, {
+      error: 'Enter a valid order code (e.g. #FL-2026-227521) and the phone or email used at checkout.'
+    })
+    return
+  }
+
+  const notFound = () =>
+    sendJson(res, 404, {
+      error: 'Order not found. Check the order code and the phone or email used at checkout.'
+    })
+
+  if (neonConfigured()) {
+    try {
+      const dbRes = await query(`${ORDER_SELECT_SQL} WHERE o.order_code = $1 LIMIT 1`, [code])
+      const row = dbRes.rows[0] as
+        | { data: Record<string, unknown>; items: unknown }
+        | undefined
+      if (!row || !contactMatchesOrder(row.data || {}, contact)) {
+        notFound()
+        return
+      }
+      sendJson(res, 200, {
+        order: mapTrackedOrder(row.data || {}, row.items),
+        storage: 'neon'
+      })
+    } catch (err) {
+      console.error('[api/orders] Track lookup failed:', err)
+      sendJson(res, 502, { error: 'Could not look up the order right now. Please try again.' })
+    }
+    return
+  }
+
+  const order = orders.find((o) => o.orderCode === code)
+  if (!order || !contactMatchesOrder(order, contact)) {
+    notFound()
+    return
+  }
+  sendJson(res, 200, {
+    order: mapTrackedOrder(
+      {
+        order_code: order.orderCode,
+        status: order.status,
+        created_at: order.createdAt,
+        packed_at: order.packedAt,
+        shipped_at: order.shippedAt,
+        delivered_at: order.deliveredAt,
+        cancelled_at: order.cancelledAt,
+        payment_method: order.paymentMethod,
+        subtotal: order.subtotal,
+        discount: order.discount,
+        delivery: order.delivery,
+        total: order.total,
+        city: order.city,
+        tracking_carrier: order.trackingCarrier,
+        tracking_number: order.trackingNumber
+      },
+      order.items
+    ),
+    storage: 'memory'
+  })
 }

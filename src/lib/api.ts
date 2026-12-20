@@ -91,6 +91,41 @@ export interface OrderRecord {
   coupon?: string
   status: string
   createdAt: string
+  packedAt?: string | null
+  shippedAt?: string | null
+  deliveredAt?: string | null
+  cancelledAt?: string | null
+  trackingCarrier?: string | null
+  trackingNumber?: string | null
+  items?: OrderItemRecord[]
+}
+
+export type OrderStatusTarget = 'packed' | 'shipped' | 'delivered' | 'cancelled' | 'refunded'
+
+export interface OrderStatusUpdateResult {
+  order: OrderRecord
+  notification: NotificationRecord
+  delivery: NotificationDelivery
+  storage: string
+}
+
+export interface TrackedOrder {
+  id: string
+  orderCode: string
+  status: string
+  createdAt: string
+  packedAt?: string | null
+  shippedAt?: string | null
+  deliveredAt?: string | null
+  cancelledAt?: string | null
+  paymentMethod: 'UPI' | 'COD' | 'ONLINE'
+  subtotal: number
+  discount: number
+  delivery: number
+  total: number
+  city?: string | null
+  trackingCarrier?: string | null
+  trackingNumber?: string | null
   items?: OrderItemRecord[]
 }
 
@@ -422,17 +457,21 @@ export async function submitOrder(
 export async function fetchOrders({
   limit = 50,
   from,
-  to
+  to,
+  q
 }: {
   limit?: number
   /** Inclusive ISO start (used by admin sales reports). */
   from?: string
   /** Exclusive ISO end (used by admin sales reports). */
   to?: string
+  /** Admin-only search across order code, customer name, email and phone. */
+  q?: string
 } = {}): Promise<{ orders: OrderRecord[]; storage: string }> {
   const qs = new URLSearchParams({ limit: String(limit) })
   if (from) qs.set('from', from)
   if (to) qs.set('to', to)
+  if (q && q.trim()) qs.set('q', q.trim())
   const res = await request(`/api/orders?${qs.toString()}`, { headers: authHeaders() })
   if (res.status === 404) {
     return { orders: [], storage: 'memory' }
@@ -440,6 +479,35 @@ export async function fetchOrders({
   const data = await res.json()
   if (!res.ok) throw new Error(data.error || 'Failed to load orders')
   return { orders: (data.orders ?? []) as OrderRecord[], storage: data.storage ?? 'memory' }
+}
+
+/** Admin-only: advances an order through Packed / Shipped / Delivered / Cancelled / Refunded. */
+export async function updateOrderStatus(payload: {
+  orderCode: string
+  status: OrderStatusTarget
+  trackingCarrier?: string
+  trackingNumber?: string
+}): Promise<OrderStatusUpdateResult> {
+  const res = await request('/api/orders', {
+    method: 'PATCH',
+    headers: authHeaders(),
+    body: JSON.stringify(payload)
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(apiError(data, 'Failed to update order status'))
+  return data as OrderStatusUpdateResult
+}
+
+/** Public order tracking lookup — requires the order code plus checkout phone/email. */
+export async function trackOrder(
+  code: string,
+  contact: string
+): Promise<{ order: TrackedOrder; storage: string }> {
+  const qs = new URLSearchParams({ resource: 'track', code, contact })
+  const res = await request(`/api/orders?${qs.toString()}`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(apiError(data, 'Failed to find order'))
+  return data as { order: TrackedOrder; storage: string }
 }
 
 /* ---------------------------------------------------------------- Customers (admin) */
@@ -717,6 +785,20 @@ export async function fetchLoyaltyAdmin(params: {
 export type NotificationType = 'reward' | 'order_update' | 'offer' | 'announcement'
 export type NotificationStatus = 'pending' | 'approved' | 'rejected'
 export type NotificationAudience = 'customer' | 'all'
+export type EmailDeliveryStatus = 'pending' | 'sent' | 'skipped' | 'failed'
+
+export interface EmailDelivery {
+  status: EmailDeliveryStatus
+  provider?: string
+  to?: string
+  reason?: string
+  sentAt?: string
+}
+
+export interface NotificationDelivery {
+  inApp: { status: 'available' | 'unavailable' }
+  email: EmailDelivery
+}
 
 export interface NotificationRecord {
   id: string
@@ -729,9 +811,14 @@ export interface NotificationRecord {
   audience: NotificationAudience
   status: NotificationStatus
   metadata: Record<string, unknown>
+  /** Order code linked to this notification, when it is an order update. */
+  orderCode?: string | null
+  /** Real delivery outcome for each channel. */
+  delivery?: NotificationDelivery
   createdAt: string
   reviewedAt: string | null
   reviewedBy: string | null
+  sentAt?: string | null
 }
 
 export interface CreateNotificationPayload {
@@ -788,7 +875,7 @@ export async function queueNotification(payload: CreateNotificationPayload): Pro
 
 export async function reviewNotification(
   id: string,
-  action: 'approve' | 'reject'
+  action: 'approve' | 'reject' | 'resend'
 ): Promise<{
   notification: NotificationRecord
   issuedCouponCode: string | null
