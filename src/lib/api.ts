@@ -107,6 +107,7 @@ export interface OrderPayload {
   email?: string
   address: string
   city: string
+  district?: string
   pinCode: string
   paymentMethod: 'UPI' | 'COD' | 'ONLINE'
   items: Array<{
@@ -502,6 +503,10 @@ export interface CouponRecord {
   startsAt?: string | null
   expiresAt?: string | null
   isActive: boolean
+  eligibility?: 'general' | 'criteria'
+  minItems?: number
+  ruleOptions?: string[]
+  customRule?: string | null
   createdAt: string
 }
 
@@ -515,6 +520,10 @@ export interface CouponPayload {
   startsAt?: string | null
   expiresAt?: string | null
   isActive?: boolean
+  eligibility?: 'general' | 'criteria'
+  minItems?: number
+  ruleOptions?: string[]
+  customRule?: string | null
 }
 
 export async function fetchCoupons(): Promise<{
@@ -580,6 +589,10 @@ export interface LoyaltyCoupon {
   minOrder: number
   maxDiscount: number | null
   expiresAt: string | null
+  eligibility?: 'general' | 'criteria'
+  minItems?: number
+  ruleOptions?: string[]
+  customRule?: string | null
 }
 
 export interface LoyaltyReward {
@@ -659,9 +672,14 @@ export async function fetchLoyalty(params: {
   period: LoyaltyPeriod
   limit: LoyaltyLimit
   code?: string
+  /** Cart context so criteria coupons are only listed when eligible. */
+  subtotal?: number
+  items?: number
 }): Promise<LoyaltyResponse> {
   const qs = new URLSearchParams({ period: params.period, limit: String(params.limit) })
   if (params.code) qs.set('code', params.code.trim().toUpperCase())
+  if (params.subtotal != null) qs.set('subtotal', String(Math.max(0, params.subtotal)))
+  if (params.items != null) qs.set('items', String(Math.max(0, Math.floor(params.items))))
   const res = await request(`/api/loyalty?${qs.toString()}`)
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error((data as { error?: string }).error || 'Failed to load the discount zone')

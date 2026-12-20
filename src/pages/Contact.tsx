@@ -3,9 +3,11 @@
  */
 import { useState } from 'react'
 import { submitContact } from '@/lib/api'
-import { Phone, MapPin, Clock, Send, MessageSquare } from 'lucide-react'
+import { useStoreContact } from '@/hooks/useStoreContact'
+import { Phone, Mail, MapPin, Clock, Send, MessageSquare } from 'lucide-react'
 
 export default function Contact() {
+  const { contact } = useStoreContact()
   const [form, setForm] = useState({ name: '', phone: '', email: '', message: '' })
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -143,8 +145,38 @@ export default function Contact() {
                 <span className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
                   <Phone className="w-4 h-4" />
                 </span>
-                <span>Phone &amp; WhatsApp: use the inquiry form and the store team will respond.</span>
+                <span>
+                  {contact.mobile ? (
+                    <>
+                      Phone &amp; WhatsApp:{' '}
+                      <a
+                        href={`tel:${contact.mobile.replace(/[^+0-9]/g, '')}`}
+                        className="font-semibold text-slate-900 hover:text-rose-600 transition-colors"
+                      >
+                        {contact.mobile}
+                      </a>
+                    </>
+                  ) : (
+                    'Phone & WhatsApp: use the inquiry form and the store team will respond.'
+                  )}
+                </span>
               </div>
+              {contact.email && (
+                <div className="flex items-start gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Mail className="w-4 h-4" />
+                  </span>
+                  <span>
+                    Email:{' '}
+                    <a
+                      href={`mailto:${contact.email}`}
+                      className="font-semibold text-slate-900 hover:text-rose-600 transition-colors break-all"
+                    >
+                      {contact.email}
+                    </a>
+                  </span>
+                </div>
+              )}
               <div className="flex items-start gap-2.5">
                 <span className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
                   <Clock className="w-4 h-4" />

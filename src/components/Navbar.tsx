@@ -40,7 +40,7 @@ export function Navbar() {
   return (
     <header className="sticky top-0 z-50">
       <div className="bg-gradient-to-r from-rose-600 via-pink-600 to-fuchsia-600 text-white text-[11px] sm:text-xs tracking-wide text-center px-3 py-2 font-medium">
-        Flat ₹99 delivery · 7-day easy returns · Cash on Delivery available
+        Delivery across Tamil Nadu by weight &amp; district · 7-day easy returns · COD available
       </div>
       <div className="bg-white/95 backdrop-blur-xl border-b border-slate-200 shadow-[0_1px_12px_rgba(15,23,42,0.05)]">
         <div className="max-w-[1440px] mx-auto px-4 md:px-8 h-[68px] flex items-center justify-between gap-4">

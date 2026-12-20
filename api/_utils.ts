@@ -204,6 +204,8 @@ export const OrderSchema = z.object({
   email: optionalEmail,
   address: z.string().min(1),
   city: z.string().min(1),
+  state: z.string().optional(),
+  district: z.string().trim().max(80).optional(),
   pinCode: z.string().min(3),
   paymentMethod: z.enum(['UPI', 'COD', 'ONLINE']),
   items: z.array(OrderItemSchema).min(1).max(50),

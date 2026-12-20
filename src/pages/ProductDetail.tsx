@@ -194,7 +194,7 @@ export default function ProductDetail() {
               <span className="text-sm font-bold text-emerald-600">{discount}% off</span>
             )}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">Inclusive of all taxes · Flat ₹99 delivery</div>
+          <div className="text-[11px] text-slate-400 mt-1">Inclusive of all taxes · Delivery charges calculated by weight &amp; district</div>
 
           {product.description ? (
             <p className="text-sm text-slate-600 leading-relaxed mt-4">{product.description}</p>

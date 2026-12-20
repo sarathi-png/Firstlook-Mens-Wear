@@ -8,8 +8,10 @@ import { useCart } from '@/contexts/CartContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/contexts/ToastContext'
 import { useDiscountZone } from '@/hooks/useDiscountZone'
+import { useDelivery } from '@/hooks/useDelivery'
 import { DiscountZone } from '@/components/DiscountZone'
 import { trackEvent } from '@/lib/api'
+import { TN_DISTRICTS } from '@/lib/delivery'
 import { Truck, RefreshCw, MapPin, ShieldCheck, ArrowLeft } from 'lucide-react'
 import { COUNTRIES, DEFAULT_COUNTRY } from '@/lib/countries'
 
@@ -20,8 +22,9 @@ export default function Checkout() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const { cart, subtotal, placeOrder, orderError, orderSubmitting } = useCart()
-  const delivery = 99
-  const zone = useDiscountZone(subtotal)
+  const itemCount = cart.reduce((sum, c) => sum + c.qty, 0)
+  const { district, setDistrict, quote, deliveryFee } = useDelivery(cart)
+  const zone = useDiscountZone(subtotal, deliveryFee, itemCount)
   const {
     couponInput,
     setCouponInput,
@@ -93,6 +96,7 @@ export default function Checkout() {
           email: checkoutForm.email.trim() || undefined,
           address: checkoutForm.address.trim(),
           city: checkoutForm.city.trim(),
+          district,
           pinCode: checkoutForm.pinCode.trim(),
           paymentMethod,
           items: cart.map((c) => ({
@@ -104,7 +108,7 @@ export default function Checkout() {
           })),
           subtotal,
           discount,
-          delivery,
+          delivery: deliveryFee,
           total,
           coupon: applied && discount > 0 ? applied.code : undefined
         },
@@ -321,6 +325,28 @@ export default function Checkout() {
                   className={fieldBase}
                 />
               </div>
+              <div className="md:col-span-2">
+                <label htmlFor="checkout-district" className="text-[12px] font-semibold text-slate-600">
+                  Delivery District (Tamil Nadu)
+                </label>
+                <select
+                  id="checkout-district"
+                  value={district}
+                  onChange={(e) => setDistrict(e.target.value)}
+                  className={`${fieldBase} appearance-none`}
+                >
+                  {TN_DISTRICTS.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name}
+                      {d.distanceKm > 0 ? ` · ${d.distanceKm} km` : ' · Store district'}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  {quote.courierName} delivery · {quote.weightKg} kg approx. · {quote.distanceKm} km from
+                  Sendurai · ₹{deliveryFee.toLocaleString('en-IN')}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -387,8 +413,13 @@ export default function Checkout() {
               </div>
             )}
             <div className="flex justify-between text-slate-600">
-              <span>Delivery charges</span>
-              <span className="font-semibold text-slate-900">₹{delivery.toLocaleString('en-IN')}</span>
+              <span>
+                Delivery charges
+                <span className="block text-[10px] text-slate-400">
+                  {quote.courierName} to {quote.district}
+                </span>
+              </span>
+              <span className="font-semibold text-slate-900">₹{deliveryFee.toLocaleString('en-IN')}</span>
             </div>
             <div className="flex justify-between font-extrabold text-slate-900 text-base border-t border-slate-100 pt-3 mt-3">
               <span>Total ({paymentMethod})</span>

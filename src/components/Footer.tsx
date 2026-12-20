@@ -3,11 +3,13 @@
  * Admin portal is intentionally not linked here (access via /admin only).
  */
 import { Link } from 'react-router-dom'
-import { Truck, RefreshCw, ShieldCheck, Award, MapPin } from 'lucide-react'
+import { Truck, RefreshCw, ShieldCheck, Award, MapPin, Phone, Mail } from 'lucide-react'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
+import { useStoreContact } from '@/hooks/useStoreContact'
 
 export function Footer() {
   const brandLogo = useBrandLogo()
+  const { contact } = useStoreContact()
 
   return (
     <footer className="bg-white border-t border-slate-200 mt-16">
@@ -76,6 +78,28 @@ export function Footer() {
                 </span>
               </span>
             </div>
+            {(contact.mobile || contact.email) && (
+              <div className="text-[13px] text-slate-500 mt-3 space-y-1.5">
+                {contact.mobile && (
+                  <a
+                    href={`tel:${contact.mobile.replace(/[^+0-9]/g, '')}`}
+                    className="flex items-center gap-2 hover:text-rose-600 transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                    <span>{contact.mobile}</span>
+                  </a>
+                )}
+                {contact.email && (
+                  <a
+                    href={`mailto:${contact.email}`}
+                    className="flex items-center gap-2 hover:text-rose-600 transition-colors break-all"
+                  >
+                    <Mail className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                    <span>{contact.email}</span>
+                  </a>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2 mt-4">
               <Link
                 to="/contact"

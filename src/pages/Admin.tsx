@@ -46,6 +46,25 @@ import {
   normalizeCouponCode
 } from '@/lib/catalog'
 import { detectImageColor, fileToOptimizedImage } from '@/lib/imageUpload'
+import { describeCouponCriteria, COUPON_RULE_OPTIONS } from '@/lib/couponMath'
+import {
+  COURIERS,
+  COURIER_OPTIONS,
+  DEFAULT_DELIVERY_SETTINGS,
+  TN_DISTRICTS,
+  calculateDeliveryFee,
+  normalizeDeliverySettings,
+  type CourierKey,
+  type DeliverySettings
+} from '@/lib/delivery'
+import {
+  fetchStoreContact,
+  fetchStoreDelivery,
+  getCachedStoreContact,
+  saveStoreContact,
+  saveStoreDelivery,
+  type StoreContact
+} from '@/lib/storeSettings'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
 import { useDialog } from '@/contexts/DialogContext'
@@ -90,7 +109,10 @@ import {
   Calendar,
   Clock,
   Pause,
-  Play
+  Play,
+  Truck,
+  Mail,
+  Phone
 } from 'lucide-react'
 
 type AdminView =
@@ -102,6 +124,7 @@ type AdminView =
   | 'customers'
   | 'categories'
   | 'offers'
+  | 'delivery'
   | 'notifications'
   | 'analytics'
   | 'settings'
@@ -114,6 +137,7 @@ const NAV_ITEMS: { k: AdminView; l: string; Icon: React.ComponentType<{ classNam
   { k: 'customers', l: 'Customers', Icon: Users },
   { k: 'categories', l: 'Categories', Icon: Layers },
   { k: 'offers', l: 'Offers', Icon: Gift },
+  { k: 'delivery', l: 'Delivery', Icon: Truck },
   { k: 'notifications', l: 'Notifications', Icon: Bell },
   { k: 'analytics', l: 'Analytics', Icon: BarChart3 },
   { k: 'settings', l: 'Settings', Icon: Settings }
@@ -352,6 +376,7 @@ export default function Admin() {
           {adminView === 'customers' && <AdminCustomers />}
           {adminView === 'categories' && <AdminCategories />}
           {adminView === 'offers' && <AdminOffers onQueueChanged={() => setPendingNotifCount((c) => c + 1)} />}
+          {adminView === 'delivery' && <AdminDeliveryCharges />}
           {adminView === 'notifications' && (
             <AdminNotifications onPendingCountChange={setPendingNotifCount} />
           )}
@@ -2246,6 +2271,10 @@ type CouponFormState = {
   durationCount: string
   durationUnit: DurationUnit
   isActive: boolean
+  eligibility: 'general' | 'criteria'
+  minItems: string
+  ruleOptions: string[]
+  customRule: string
 }
 
 function newCouponForm(code = ''): CouponFormState {
@@ -2261,7 +2290,11 @@ function newCouponForm(code = ''): CouponFormState {
     expiryDate: '',
     durationCount: '30',
     durationUnit: 'days',
-    isActive: true
+    isActive: true,
+    eligibility: 'general',
+    minItems: '',
+    ruleOptions: [],
+    customRule: ''
   }
 }
 
@@ -2656,17 +2689,46 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
       toast.warning('Invalid usage limit', msg)
       return
     }
+    const isCriteria = form.eligibility === 'criteria'
+    const minOrderNum = form.minOrder.trim() ? Number(form.minOrder) : 0
+    if (!Number.isFinite(minOrderNum) || minOrderNum < 0) {
+      const msg = 'Minimum order must be zero or a positive amount'
+      setError(msg)
+      toast.warning('Invalid minimum order', msg)
+      return
+    }
+    const minItemsNum = isCriteria && form.minItems.trim() ? Math.trunc(Number(form.minItems)) : 0
+    if (!Number.isFinite(minItemsNum) || minItemsNum < 0) {
+      const msg = 'Minimum products must be zero or a positive whole number'
+      setError(msg)
+      toast.warning('Invalid minimum products', msg)
+      return
+    }
+    const selectedRules = isCriteria
+      ? COUPON_RULE_OPTIONS.map((r) => r.key).filter((key) => form.ruleOptions.includes(key))
+      : []
+    const customRule = isCriteria && form.customRule.trim() ? form.customRule.trim() : null
+    if (isCriteria && minOrderNum <= 0 && minItemsNum <= 0 && selectedRules.length === 0 && !customRule) {
+      const msg = 'Add at least one eligibility rule (min spend, min products, a preset rule or a custom rule)'
+      setError(msg)
+      toast.warning('Eligibility rule required', msg)
+      return
+    }
     setSaving(true)
     try {
       const payload = {
         code,
         type: form.type,
         value,
-        minOrder: form.minOrder.trim() ? Number(form.minOrder) : 0,
+        minOrder: minOrderNum,
         maxDiscount: form.maxDiscount.trim() ? Number(form.maxDiscount) : null,
         maxUses,
         expiresAt,
-        isActive: form.isActive
+        isActive: form.isActive,
+        eligibility: form.eligibility,
+        minItems: minItemsNum,
+        ruleOptions: selectedRules,
+        customRule
       }
       if (editingId) {
         await updateCoupon(editingId, payload)
@@ -2709,7 +2771,11 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
       expiryDate: dateVal,
       durationCount: '30',
       durationUnit: 'days',
-      isActive: c.isActive
+      isActive: c.isActive,
+      eligibility: c.eligibility === 'criteria' ? 'criteria' : 'general',
+      minItems: Number(c.minItems ?? 0) > 0 ? String(c.minItems) : '',
+      ruleOptions: Array.isArray(c.ruleOptions) ? c.ruleOptions : [],
+      customRule: c.customRule ?? ''
     })
   }
 
@@ -2924,6 +2990,102 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
               <div className="md:col-span-2 border border-[#292929] rounded-lg p-3 bg-[#141414]/60 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold text-[#A1A1A1] uppercase tracking-wider flex items-center gap-1.5">
+                    <Gift className="w-3.5 h-3.5 text-[#C6A66B]" /> Coupon Eligibility
+                  </span>
+                  <div className="flex gap-1">
+                    {([
+                      { k: 'general', l: 'General — all users' },
+                      { k: 'criteria', l: 'Criteria — rule based' }
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.k}
+                        type="button"
+                        onClick={() => setForm({ ...form, eligibility: opt.k })}
+                        className={`px-2.5 py-1 rounded text-[10px] font-semibold border transition-colors ${
+                          form.eligibility === opt.k
+                            ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
+                            : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:text-white'
+                        }`}
+                        aria-pressed={form.eligibility === opt.k}
+                      >
+                        {opt.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {form.eligibility === 'general' ? (
+                  <p className="text-[10.5px] text-[#A1A1A1]">
+                    General coupons are visible to every customer and can be applied as soon as the
+                    optional minimum order (if set) is met.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    <p className="text-[10.5px] text-[#A1A1A1]">
+                      Criteria coupons stay hidden on the storefront and cannot be applied until
+                      every rule below is satisfied. Rules are enforced again when the order is placed.
+                    </p>
+                    <div>
+                      <label className="text-[10px] text-[#A1A1A1] block mb-1">
+                        Minimum products in bag (optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={form.minItems}
+                        onChange={(e) => setForm({ ...form, minItems: e.target.value })}
+                        placeholder="e.g. 10"
+                        className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#A1A1A1] mb-1">
+                        Predefined rule options (select any that must all be met)
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-1.5">
+                        {COUPON_RULE_OPTIONS.map((rule) => {
+                          const checked = form.ruleOptions.includes(rule.key)
+                          return (
+                            <label
+                              key={rule.key}
+                              className="flex items-center gap-2 text-[11px] text-[#D4D4D4] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    ruleOptions: e.target.checked
+                                      ? [...form.ruleOptions, rule.key]
+                                      : form.ruleOptions.filter((k) => k !== rule.key)
+                                  })
+                                }
+                                className="accent-[#C6A66B]"
+                              />
+                              {rule.label}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-[#A1A1A1] block mb-1">
+                        Custom rule / note (optional, shown to customers)
+                      </label>
+                      <input
+                        value={form.customRule}
+                        onChange={(e) => setForm({ ...form, customRule: e.target.value })}
+                        maxLength={160}
+                        placeholder="e.g. Valid on orders with at least 2 shirts"
+                        className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="md:col-span-2 border border-[#292929] rounded-lg p-3 bg-[#141414]/60 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-[#A1A1A1] uppercase tracking-wider flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-rose-500" /> Coupon Expiry
                   </span>
                   <div className="flex gap-1">
@@ -3069,6 +3231,15 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
                     )}
                   </div>
                   <div className="text-[11px] text-[#A1A1A1] flex flex-wrap gap-x-2 gap-y-0.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        c.eligibility === 'criteria'
+                          ? 'bg-[#C6A66B]/15 text-[#C6A66B] border border-[#C6A66B]/30'
+                          : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                      }`}
+                    >
+                      {c.eligibility === 'criteria' ? 'Criteria' : 'General'}
+                    </span>
                     <span>Min order ₹{c.minOrder}</span>
                     {c.maxDiscount != null && <span>· Max ₹{c.maxDiscount}</span>}
                     <span>· {c.expiresAt ? `Expires ${formatCouponExpiry(c.expiresAt)}` : 'No expiry'}</span>
@@ -3077,6 +3248,11 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
                       {c.maxUses != null ? ` / ${c.maxUses}` : ''}
                     </span>
                   </div>
+                  {c.eligibility === 'criteria' && (
+                    <div className="text-[10.5px] text-[#C6A66B]/90 mt-1">
+                      Rules: {describeCouponCriteria(c).join(' · ') || 'No rules listed'}
+                    </div>
+                  )}
                 </div>
                 <div className="flex gap-1 shrink-0">
                   <button
@@ -3120,6 +3296,206 @@ function AdminOffers({ onQueueChanged }: { onQueueChanged?: () => void }) {
       </div>
 
       <AdminLoyaltyZone onQueueChanged={onQueueChanged} />
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- Delivery charges */
+
+function AdminDeliveryCharges() {
+  const toast = useToast()
+  const [settings, setSettings] = useState<DeliverySettings>(DEFAULT_DELIVERY_SETTINGS)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    fetchStoreDelivery()
+      .then((res) => {
+        if (mounted) setSettings(normalizeDeliverySettings(res.settings))
+      })
+      .catch((err: unknown) => {
+        if (mounted) setError(err instanceof Error ? err.message : 'Could not load delivery charges')
+      })
+      .finally(() => {
+        if (mounted) setLoading(false)
+      })
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const courier = COURIERS[settings.courier]
+  const previews = useMemo(
+    () =>
+      TN_DISTRICTS.map((district) => ({
+        district: district.name,
+        distanceKm: district.distanceKm,
+        one: calculateDeliveryFee({ items: [{ qty: 1 }], district: district.name, settings }).fee,
+        three: calculateDeliveryFee({ items: [{ qty: 3 }], district: district.name, settings }).fee,
+        six: calculateDeliveryFee({ items: [{ qty: 6 }], district: district.name, settings }).fee
+      })),
+    [settings]
+  )
+
+  const handleSave = async () => {
+    setSaving(true)
+    setError(null)
+    setSaved(null)
+    try {
+      const extra = Number(settings.extraCharge)
+      if (!Number.isFinite(extra) || extra < 0 || extra > 10000) {
+        throw new Error('Extra delivery charge must be between ₹0 and ₹10,000')
+      }
+      const res = await saveStoreDelivery(normalizeDeliverySettings(settings))
+      setSettings(res.settings)
+      const msg = `Delivery charges saved (${COURIERS[res.settings.courier].name}${
+        res.settings.extraCharge > 0 ? ` + ₹${res.settings.extraCharge} surcharge` : ''
+      }). Checkout now uses these rates.`
+      setSaved(msg)
+      toast.success('Delivery charges saved', COURIERS[res.settings.courier].name)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save delivery charges'
+      setError(msg)
+      toast.error('Save failed', msg)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div>
+        <h1 className="bebas text-[24px] tracking-wide">DELIVERY CHARGES</h1>
+        <div className="text-center text-sm text-[#A1A1A1] py-12">Loading courier tariffs…</div>
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-4 gap-3">
+        <div>
+          <h1 className="bebas text-[24px] tracking-wide flex items-center gap-2">
+            <Truck className="w-5 h-5 text-[#C6A66B]" /> DELIVERY CHARGES
+          </h1>
+          <p className="text-xs text-[#A1A1A1]">
+            Choose the courier partner and optional surcharge. Fees are calculated from weight slabs
+            (approx. 0.5 kg per garment), road distance from Sendurai and the admin surcharge, and
+            recalculated on the server when every order is placed.
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[860px] space-y-4">
+        <div className="grid md:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="delivery-courier" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Courier partner
+            </label>
+            <select
+              id="delivery-courier"
+              value={settings.courier}
+              onChange={(e) => {
+                setSettings({ ...settings, courier: e.target.value as CourierKey })
+                setSaved(null)
+              }}
+              className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+            >
+              {COURIER_OPTIONS.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="delivery-extra" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Optional extra charge per order (₹)
+            </label>
+            <input
+              id="delivery-extra"
+              type="number"
+              min={0}
+              max={10000}
+              step={1}
+              value={settings.extraCharge}
+              onChange={(e) => {
+                setSettings({ ...settings, extraCharge: Number(e.target.value) || 0 })
+                setSaved(null)
+              }}
+              placeholder="0"
+              className="w-full bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+            />
+          </div>
+        </div>
+
+        <div className="border border-[#292929] rounded-lg p-3 bg-[#141414]/60 text-[11px] text-[#A1A1A1] leading-relaxed">
+          <div className="text-[#C6A66B] font-semibold mb-1">{courier.name} tariff</div>
+          <div>{courier.note}</div>
+          <div className="mt-1">
+            Distance component: ₹{courier.perKm}/km. Slabs:{' '}
+            {courier.slabs.map((s) => `≤${s.upToKg} kg ₹${s.price}`).join(' · ')} · each extra 500 g ₹
+            {courier.addlPer500g}
+          </div>
+          <div className="mt-1 text-[10px] text-[#A1A1A1]/70">
+            Rates are working tariff approximations based on published 2026 courier rate cards
+            (DTDC Express GPI, India Post Speed Post retail, Blue Dart Domestic Priority, ST Courier
+            and Professional Courier). Adjust the extra charge to fine-tune the store&apos;s final
+            quote.
+          </div>
+        </div>
+
+        {error && <div className="text-xs text-red-400">{error}</div>}
+        {saved && <div className="text-xs text-emerald-400">{saved}</div>}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Save Delivery Charges'}
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg max-w-[860px] mt-4">
+        <h2 className="text-sm font-semibold mb-1">Tamil Nadu rate preview (all 38 districts)</h2>
+        <p className="text-[11px] text-[#A1A1A1] mb-3">
+          Live preview with {courier.name}
+          {settings.extraCharge > 0 ? ` + ₹${settings.extraCharge} extra charge` : ''}. Chennai is
+          included; distances are approximate road km from the Sendurai store.
+        </p>
+        <div className="overflow-x-auto border border-[#292929] rounded-lg">
+          <table className="w-full text-left text-[11px]">
+            <thead className="bg-[#141414] text-[#A1A1A1]">
+              <tr>
+                <th className="px-3 py-2 font-semibold">District</th>
+                <th className="px-3 py-2 font-semibold">Distance</th>
+                <th className="px-3 py-2 font-semibold">1 item (0.5 kg)</th>
+                <th className="px-3 py-2 font-semibold">3 items (1.5 kg)</th>
+                <th className="px-3 py-2 font-semibold">6 items (3 kg)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {previews.map((row) => (
+                <tr key={row.district} className="border-t border-[#1C1C1C]">
+                  <td className="px-3 py-1.5 text-white">{row.district}</td>
+                  <td className="px-3 py-1.5 text-[#A1A1A1]">
+                    {row.distanceKm > 0 ? `${row.distanceKm} km` : 'Store district'}
+                  </td>
+                  <td className="px-3 py-1.5 text-[#C6A66B] font-semibold">₹{row.one}</td>
+                  <td className="px-3 py-1.5 text-[#D4D4D4]">₹{row.three}</td>
+                  <td className="px-3 py-1.5 text-[#D4D4D4]">₹{row.six}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   )
 }
@@ -3245,6 +3621,44 @@ function AdminSettings() {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [contact, setContact] = useState<StoreContact>(() => getCachedStoreContact())
+  const [contactSaving, setContactSaving] = useState(false)
+  const [contactSaved, setContactSaved] = useState<string | null>(null)
+  const [contactError, setContactError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    fetchStoreContact()
+      .then((res) => {
+        if (mounted) setContact(res.contact)
+      })
+      .catch(() => undefined)
+    return () => {
+      mounted = false
+    }
+  }, [])
+
+  const handleSaveContact = async () => {
+    setContactSaving(true)
+    setContactError(null)
+    setContactSaved(null)
+    try {
+      const res = await saveStoreContact({
+        mobile: contact.mobile.trim(),
+        email: contact.email.trim()
+      })
+      setContact(res.contact)
+      const msg = 'Store mobile and email saved — shown in the footer and on the Contact page.'
+      setContactSaved(msg)
+      if (res.storage === 'local') {
+        setContactError('Saved in this browser only — the store database is currently unavailable.')
+      }
+    } catch (err) {
+      setContactError(err instanceof Error ? err.message : 'Could not save store contact details')
+    } finally {
+      setContactSaving(false)
+    }
+  }
 
   const handleLogoFile = async (file: File | undefined) => {
     if (!file) return
@@ -3348,10 +3762,72 @@ function AdminSettings() {
           </div>
           <p className="text-[10px] text-[#A1A1A1]/70 mt-3 leading-relaxed">
             The logo preference is stored in this browser (localStorage) because the current API has no
-            persistent logo column. Store email, WhatsApp number, admin credentials and payment keys
-            are configured through Vercel environment variables, not in the admin UI.
+            persistent logo column. Store mobile and email are saved below through the store settings
+            API (site_settings); admin credentials and payment keys remain in Vercel environment
+            variables.
           </p>
         </div>
+      </div>
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-4 max-w-[640px] space-y-3">
+        <div>
+          <div className="text-sm font-semibold flex items-center gap-2">
+            <Phone className="w-4 h-4 text-[#C6A66B]" /> Store Contact Details
+          </div>
+          <p className="text-[11px] text-[#A1A1A1] mt-1">
+            Shown on the storefront footer and Contact page. Leave a field blank to hide it.
+          </p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="store-contact-mobile" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Store mobile / WhatsApp number
+            </label>
+            <div className="relative">
+              <Phone className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1A1]" />
+              <input
+                id="store-contact-mobile"
+                type="tel"
+                value={contact.mobile}
+                onChange={(e) => {
+                  setContact({ ...contact, mobile: e.target.value })
+                  setContactSaved(null)
+                }}
+                placeholder="e.g. +91 98765 43210"
+                className="w-full bg-[#141414] border border-[#292929] pl-8 pr-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="store-contact-email" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Store email address
+            </label>
+            <div className="relative">
+              <Mail className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1A1]" />
+              <input
+                id="store-contact-email"
+                type="email"
+                value={contact.email}
+                onChange={(e) => {
+                  setContact({ ...contact, email: e.target.value })
+                  setContactSaved(null)
+                }}
+                placeholder="e.g. care@firstlookmenswear.in"
+                className="w-full bg-[#141414] border border-[#292929] pl-8 pr-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+              />
+            </div>
+          </div>
+        </div>
+        {contactError && <div className="text-xs text-red-400">{contactError}</div>}
+        {contactSaved && <div className="text-xs text-emerald-400">{contactSaved}</div>}
+        <button
+          type="button"
+          onClick={handleSaveContact}
+          disabled={contactSaving}
+          className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-50"
+        >
+          {contactSaving ? 'Saving…' : 'Save Store Contact'}
+        </button>
       </div>
 
       <AdminHighlightsManager />

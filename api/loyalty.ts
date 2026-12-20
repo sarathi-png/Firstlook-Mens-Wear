@@ -32,6 +32,13 @@ import {
   type ApiRequest
 } from './_utils.js'
 import { pool, query } from './_db.js'
+import {
+  ensureCouponColumns,
+  isCriteriaCoupon,
+  meetsCouponCriteria,
+  normalizeRuleOptions,
+  type CouponCartContext
+} from './_storeRules.js'
 
 type Period = 'weekly' | 'monthly'
 type TierKey = 'top5' | 'top10'
@@ -80,6 +87,10 @@ type PublicCoupon = {
   minOrder: number
   maxDiscount: number | null
   expiresAt: string | null
+  eligibility: 'general' | 'criteria'
+  minItems: number
+  ruleOptions: string[]
+  customRule: string | null
 }
 
 type AuthProfile = {
@@ -607,52 +618,114 @@ async function fetchRankedBuyers(since: string): Promise<RankedBuyer[]> {
   }))
 }
 
-async function listPublicCoupons(): Promise<PublicCoupon[]> {
-  if (!pool) return []
-  const res = await query(
-    `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
-            max_discount AS "maxDiscount", expires_at AS "expiresAt"
-     FROM public.coupons
-     WHERE is_active = true
-       AND code NOT LIKE 'FLT%'
-       AND (expires_at IS NULL OR expires_at > now())
-       AND (max_uses IS NULL OR used_count < max_uses)
-     ORDER BY created_at DESC
-     LIMIT 20`
-  )
-  return (res.rows as Array<Record<string, unknown>>).map((row) => ({
+function mapPublicCouponRow(row: Record<string, unknown>): PublicCoupon {
+  return {
     code: String(row.code ?? ''),
     type: row.type === 'fixed' ? 'fixed' : 'percentage',
     value: Number(row.value ?? 0),
     minOrder: Number(row.minOrder ?? 0),
     maxDiscount: row.maxDiscount != null ? Number(row.maxDiscount) : null,
-    expiresAt: row.expiresAt != null ? new Date(String(row.expiresAt)).toISOString() : null
-  }))
+    expiresAt: row.expiresAt != null ? new Date(String(row.expiresAt)).toISOString() : null,
+    eligibility: row.eligibility === 'criteria' ? 'criteria' : 'general',
+    minItems: Number(row.minItems ?? 0),
+    ruleOptions: normalizeRuleOptions(row.ruleOptions),
+    customRule: row.customRule != null ? String(row.customRule) : null
+  }
 }
 
-async function findPublicCoupon(rawCode: string): Promise<PublicCoupon | null> {
+function isPubliclyVisible(coupon: PublicCoupon, ctx?: CouponCartContext | null): boolean {
+  if (!isCriteriaCoupon(coupon)) return true
+  if (!ctx) return false
+  return meetsCouponCriteria(coupon, ctx)
+}
+
+async function listPublicCoupons(
+  ctx?: CouponCartContext | null,
+  includeAllCriteria = false
+): Promise<PublicCoupon[]> {
+  if (!pool) return []
+  await ensureCouponColumns().catch(() => undefined)
+  let rows: Array<Record<string, unknown>>
+  try {
+    const res = await query(
+      `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
+              max_discount AS "maxDiscount", expires_at AS "expiresAt",
+              COALESCE(eligibility, 'general') AS eligibility,
+              COALESCE(min_items, 0) AS "minItems",
+              COALESCE(rule_options, '{}'::text[]) AS "ruleOptions",
+              custom_rule AS "customRule"
+       FROM public.coupons
+       WHERE is_active = true
+         AND code NOT LIKE 'FLT%'
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (max_uses IS NULL OR used_count < max_uses)
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    rows = res.rows as Array<Record<string, unknown>>
+  } catch (err) {
+    if ((err as { code?: string }).code !== '42703') throw err
+    const res = await query(
+      `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
+              max_discount AS "maxDiscount", expires_at AS "expiresAt"
+       FROM public.coupons
+       WHERE is_active = true
+         AND code NOT LIKE 'FLT%'
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (max_uses IS NULL OR used_count < max_uses)
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    rows = res.rows as Array<Record<string, unknown>>
+  }
+  const coupons = rows.map(mapPublicCouponRow)
+  if (includeAllCriteria) return coupons
+  return coupons.filter((c) => isPubliclyVisible(c, ctx))
+}
+
+async function findPublicCoupon(
+  rawCode: string,
+  ctx?: CouponCartContext | null
+): Promise<PublicCoupon | null> {
   const code = rawCode.trim().toUpperCase()
   if (!pool || !/^[A-Z0-9_-]{2,40}$/.test(code) || code.startsWith('FLT')) return null
-  const res = await query(
-    `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
-            max_discount AS "maxDiscount", expires_at AS "expiresAt"
-     FROM public.coupons
-     WHERE code = $1 AND is_active = true
-       AND (expires_at IS NULL OR expires_at > now())
-       AND (max_uses IS NULL OR used_count < max_uses)
-     LIMIT 1`,
-    [code]
-  )
-  const row = res.rows[0] as Record<string, unknown> | undefined
-  if (!row) return null
-  return {
-    code: String(row.code ?? code),
-    type: row.type === 'fixed' ? 'fixed' : 'percentage',
-    value: Number(row.value ?? 0),
-    minOrder: Number(row.minOrder ?? 0),
-    maxDiscount: row.maxDiscount != null ? Number(row.maxDiscount) : null,
-    expiresAt: row.expiresAt != null ? new Date(String(row.expiresAt)).toISOString() : null
+  await ensureCouponColumns().catch(() => undefined)
+  let rows: Array<Record<string, unknown>>
+  try {
+    const res = await query(
+      `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
+              max_discount AS "maxDiscount", expires_at AS "expiresAt",
+              COALESCE(eligibility, 'general') AS eligibility,
+              COALESCE(min_items, 0) AS "minItems",
+              COALESCE(rule_options, '{}'::text[]) AS "ruleOptions",
+              custom_rule AS "customRule"
+       FROM public.coupons
+       WHERE code = $1 AND is_active = true
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (max_uses IS NULL OR used_count < max_uses)
+       LIMIT 1`,
+      [code]
+    )
+    rows = res.rows as Array<Record<string, unknown>>
+  } catch (err) {
+    if ((err as { code?: string }).code !== '42703') throw err
+    const res = await query(
+      `SELECT code, discount_type AS type, discount_value AS value, min_order AS "minOrder",
+              max_discount AS "maxDiscount", expires_at AS "expiresAt"
+       FROM public.coupons
+       WHERE code = $1 AND is_active = true
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (max_uses IS NULL OR used_count < max_uses)
+       LIMIT 1`,
+      [code]
+    )
+    rows = res.rows as Array<Record<string, unknown>>
   }
+  const row = rows[0]
+  if (!row) return null
+  const coupon = mapPublicCouponRow({ ...row, code: row.code ?? code })
+  if (!isPubliclyVisible(coupon, ctx)) return null
+  return coupon
 }
 
 function buildSuggestedReward(
@@ -769,11 +842,20 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
 
   const now = new Date()
   const { start, bucket } = periodWindow(period, now)
+  const hasCouponContext = url.searchParams.has('subtotal') || url.searchParams.has('items')
+  const subtotalParam = Number(url.searchParams.get('subtotal'))
+  const itemsParam = Number(url.searchParams.get('items'))
+  const couponContext: CouponCartContext | null = hasCouponContext
+    ? {
+        subtotal: Number.isFinite(subtotalParam) ? Math.max(0, subtotalParam) : 0,
+        itemCount: Number.isFinite(itemsParam) ? Math.max(0, Math.floor(itemsParam)) : 0
+      }
+    : null
 
   try {
     const buyers = pool ? await fetchRankedBuyers(start.toISOString()) : []
-    const publicCoupons = await listPublicCoupons()
-    const lookup = codeParam ? await findPublicCoupon(codeParam) : null
+    const publicCoupons = await listPublicCoupons(couponContext, adminView)
+    const lookup = codeParam ? await findPublicCoupon(codeParam, couponContext) : null
     const threshold5 = buyers.length >= 5 ? buyers[4].spent : null
     const threshold10 = buyers.length >= 10 ? buyers[9].spent : null
 

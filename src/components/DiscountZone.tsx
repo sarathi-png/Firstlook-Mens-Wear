@@ -40,7 +40,11 @@ function publicOffer(c: LoyaltyCoupon): AppliedCoupon {
     minOrder: c.minOrder,
     maxDiscount: c.maxDiscount,
     expiresAt: c.expiresAt,
-    isReward: false
+    isReward: false,
+    eligibility: c.eligibility === 'criteria' ? 'criteria' : 'general',
+    minItems: Number(c.minItems || 0),
+    ruleOptions: Array.isArray(c.ruleOptions) ? c.ruleOptions : [],
+    customRule: c.customRule ?? null
   }
 }
 

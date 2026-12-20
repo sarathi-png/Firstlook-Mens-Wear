@@ -16,6 +16,7 @@ import {
 import { clientIp } from './_utils.js'
 
 import { pool, query } from './_db.js'
+import { COURIER_KEYS, DEFAULT_DELIVERY_SETTINGS, normalizeDeliverySettings, type DeliverySettings } from './_storeRules.js'
 
 const neonConfigured = () => Boolean(pool)
 
@@ -200,6 +201,14 @@ export default async function productsHandler(
 
   if (url.searchParams.get('resource') === 'highlights') {
     await handleHighlights(req, res)
+    return
+  }
+  if (url.searchParams.get('resource') === 'delivery') {
+    await handleDeliverySettings(req, res)
+    return
+  }
+  if (url.searchParams.get('resource') === 'contact') {
+    await handleStoreContact(req, res)
     return
   }
 
@@ -611,6 +620,206 @@ async function handleHighlights(req: ApiRequest, res: ServerResponse): Promise<v
     }
     memoryHighlights = items
     sendJson(res, 200, { highlights: items, storage: 'memory' })
+    return
+  }
+
+  sendJson(res, 405, { error: 'Method not allowed' })
+}
+
+/* =========================================================================
+   STORE DELIVERY SETTINGS (admin-selected courier + optional surcharge)
+   Stored in public.site_settings under key 'store_delivery'.
+   ========================================================================= */
+const DELIVERY_SETTINGS_KEY = 'store_delivery'
+
+const DeliverySettingsSchema = z.object({
+  courier: z.enum(COURIER_KEYS),
+  extraCharge: z.number().min(0).max(10000).default(0)
+})
+
+let memoryDelivery: DeliverySettings | null = null
+
+async function readSiteSetting(key: string): Promise<{ found: boolean; value: unknown }> {
+  if (!neonConfigured()) return { found: false, value: null }
+  try {
+    const dbRes = await query(
+      'SELECT value FROM public.site_settings WHERE key = $1 LIMIT 1',
+      [key]
+    )
+    if (!dbRes.rowCount) return { found: false, value: null }
+    return { found: true, value: dbRes.rows[0]?.value }
+  } catch (err) {
+    if (dbErrorCode(err) === '42P01') return { found: false, value: null }
+    throw err
+  }
+}
+
+async function writeSiteSetting(key: string, value: unknown): Promise<void> {
+  const upsert = () =>
+    query(
+      `INSERT INTO public.site_settings (key, value, updated_at)
+       VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (key)
+       DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [key, JSON.stringify(value)]
+    )
+  try {
+    await upsert()
+  } catch (err) {
+    if (dbErrorCode(err) === '42P01') {
+      await ensureSiteSettingsTable()
+      await upsert()
+    } else {
+      throw err
+    }
+  }
+}
+
+async function handleDeliverySettings(req: ApiRequest, res: ServerResponse): Promise<void> {
+  if (req.method === 'GET') {
+    if (neonConfigured()) {
+      try {
+        const row = await readSiteSetting(DELIVERY_SETTINGS_KEY)
+        if (!row.found) {
+          sendJson(res, 200, {
+            delivery: DEFAULT_DELIVERY_SETTINGS,
+            customized: false,
+            storage: 'neon'
+          })
+          return
+        }
+        sendJson(res, 200, {
+          delivery: normalizeDeliverySettings(row.value),
+          customized: true,
+          storage: 'neon'
+        })
+        return
+      } catch (err) {
+        console.error('[api/products?resource=delivery] GET failed:', err)
+      }
+    }
+    sendJson(res, 200, {
+      delivery: memoryDelivery ?? DEFAULT_DELIVERY_SETTINGS,
+      customized: memoryDelivery !== null,
+      storage: 'memory'
+    })
+    return
+  }
+
+  if (req.method === 'PUT') {
+    const admin = requireAdmin(req)
+    if (!admin.ok) {
+      const err = admin as { ok: false; status: number; error: string }
+      sendJson(res, err.status, { error: err.error })
+      return
+    }
+    const validation = await validateBody(req, DeliverySettingsSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const settings = normalizeDeliverySettings(validation.data)
+    if (neonConfigured()) {
+      try {
+        await writeSiteSetting(DELIVERY_SETTINGS_KEY, settings)
+        sendJson(res, 200, { delivery: settings, storage: 'neon' })
+        return
+      } catch (err) {
+        console.error('[api/products?resource=delivery] PUT failed:', err)
+        sendJson(res, 502, { error: 'Database unavailable. Could not save delivery charges.' })
+        return
+      }
+    }
+    memoryDelivery = settings
+    sendJson(res, 200, { delivery: settings, storage: 'memory' })
+    return
+  }
+
+  sendJson(res, 405, { error: 'Method not allowed' })
+}
+
+/* =========================================================================
+   STORE CONTACT DETAILS (mobile + email shown in footer and contact page)
+   Stored in public.site_settings under key 'store_contact'.
+   ========================================================================= */
+const STORE_CONTACT_KEY = 'store_contact'
+
+const StoreContactSchema = z.object({
+  mobile: z
+    .string()
+    .trim()
+    .max(40)
+    .refine((v) => v === '' || /^[+0-9()\-\s]{6,20}$/.test(v), 'Enter a valid mobile number')
+    .default(''),
+  email: z
+    .string()
+    .trim()
+    .max(120)
+    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Enter a valid email address')
+    .default('')
+})
+
+type StoreContact = { mobile: string; email: string }
+const EMPTY_CONTACT: StoreContact = { mobile: '', email: '' }
+let memoryContact: StoreContact | null = null
+
+async function handleStoreContact(req: ApiRequest, res: ServerResponse): Promise<void> {
+  if (req.method === 'GET') {
+    if (neonConfigured()) {
+      try {
+        const row = await readSiteSetting(STORE_CONTACT_KEY)
+        if (row.found) {
+          const parsed = StoreContactSchema.safeParse(row.value)
+          if (parsed.success) {
+            sendJson(res, 200, { contact: parsed.data, customized: true, storage: 'neon' })
+            return
+          }
+        }
+        sendJson(res, 200, { contact: EMPTY_CONTACT, customized: false, storage: 'neon' })
+        return
+      } catch (err) {
+        console.error('[api/products?resource=contact] GET failed:', err)
+      }
+    }
+    sendJson(res, 200, {
+      contact: memoryContact ?? EMPTY_CONTACT,
+      customized: memoryContact !== null,
+      storage: 'memory'
+    })
+    return
+  }
+
+  if (req.method === 'PUT') {
+    const admin = requireAdmin(req)
+    if (!admin.ok) {
+      const err = admin as { ok: false; status: number; error: string }
+      sendJson(res, err.status, { error: err.error })
+      return
+    }
+    const validation = await validateBody(req, StoreContactSchema)
+    if (!validation.ok) {
+      const err = validation as { ok: false; errors: string[] }
+      sendJson(res, 400, { error: 'Validation failed', details: err.errors })
+      return
+    }
+    const contact: StoreContact = {
+      mobile: String(validation.data.mobile ?? '').trim(),
+      email: String(validation.data.email ?? '').trim()
+    }
+    if (neonConfigured()) {
+      try {
+        await writeSiteSetting(STORE_CONTACT_KEY, contact)
+        sendJson(res, 200, { contact, storage: 'neon' })
+        return
+      } catch (err) {
+        console.error('[api/products?resource=contact] PUT failed:', err)
+        sendJson(res, 502, { error: 'Database unavailable. Could not save store contact details.' })
+        return
+      }
+    }
+    memoryContact = contact
+    sendJson(res, 200, { contact, storage: 'memory' })
     return
   }
 

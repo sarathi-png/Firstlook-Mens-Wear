@@ -134,8 +134,18 @@ create table public.coupons (
   used_count int default 0,
   expires_at timestamptz,
   is_active boolean default true,
+  eligibility text default 'general' check (eligibility in ('general','criteria')),
+  min_items int default 0 check (min_items >= 0),
+  rule_options text[] default '{}',
+  custom_rule text,
   created_at timestamptz default now()
 );
+
+-- Upgrade an existing coupons table (safe to run on older databases)
+alter table public.coupons add column if not exists eligibility text default 'general';
+alter table public.coupons add column if not exists min_items int default 0;
+alter table public.coupons add column if not exists rule_options text[] default '{}';
+alter table public.coupons add column if not exists custom_rule text;
 
 -- ------------------------------------------------------------
 -- Inquiries (contact form)

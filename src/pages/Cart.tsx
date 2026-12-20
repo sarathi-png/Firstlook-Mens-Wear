@@ -4,6 +4,8 @@
 import { useNavigate, Link } from 'react-router-dom'
 import { useCart } from '@/contexts/CartContext'
 import { useDiscountZone } from '@/hooks/useDiscountZone'
+import { useDelivery } from '@/hooks/useDelivery'
+import { TN_DISTRICTS } from '@/lib/delivery'
 import { DiscountZone } from '@/components/DiscountZone'
 import { Trash2, Minus, Plus, ShoppingBag, ArrowRight, ShieldCheck, Truck, Tag, ChevronLeft } from 'lucide-react'
 
@@ -11,7 +13,9 @@ export default function Cart() {
   const navigate = useNavigate()
   const { cart, setQty, remove, cartCount } = useCart()
   const subtotal = cart.reduce((a, b) => a + b.product.price * b.qty, 0)
-  const zone = useDiscountZone(subtotal)
+  const itemCount = cart.reduce((a, b) => a + b.qty, 0)
+  const { district, setDistrict, quote, deliveryFee } = useDelivery(cart)
+  const zone = useDiscountZone(subtotal, deliveryFee, itemCount)
   const {
     couponInput,
     setCouponInput,
@@ -22,7 +26,6 @@ export default function Cart() {
     message,
     checking
   } = zone
-  const delivery = 99
 
   if (cart.length === 0) {
     return (
@@ -132,7 +135,7 @@ export default function Cart() {
 
           <div className="bg-emerald-50/60 border border-emerald-200/70 rounded-2xl px-4 py-3 flex items-center gap-2.5 text-[12.5px] text-emerald-800">
             <Truck className="w-4 h-4 shrink-0" />
-            Flat ₹99 delivery · 7-day easy returns · Cash on Delivery available
+            Delivery across Tamil Nadu calculated from weight &amp; distance · 7-day easy returns · Cash on Delivery available
           </div>
         </div>
 
@@ -181,6 +184,28 @@ export default function Cart() {
 
           <DiscountZone zone={zone} className="mt-3 mb-4" />
 
+          <div className="mb-4">
+            <label htmlFor="cart-delivery-district" className="text-[11px] font-semibold text-slate-600 block mb-1">
+              Delivery district (Tamil Nadu)
+            </label>
+            <select
+              id="cart-delivery-district"
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 outline-none focus:border-rose-400"
+            >
+              {TN_DISTRICTS.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.name}
+                  {d.distanceKm > 0 ? ` · ${d.distanceKm} km` : ' · Store district'}
+                </option>
+              ))}
+            </select>
+            <div className="text-[10.5px] text-slate-400 mt-1">
+              {quote.courierName} · {quote.weightKg} kg approx. · {quote.distanceKm} km from Sendurai
+            </div>
+          </div>
+
           <div className="space-y-2.5 text-sm mb-5">
             <div className="flex justify-between text-slate-600">
               <span>Subtotal</span>
@@ -194,7 +219,7 @@ export default function Cart() {
             )}
             <div className="flex justify-between text-slate-600">
               <span>Delivery charges</span>
-              <span className="font-medium text-slate-800">₹{delivery.toLocaleString('en-IN')}</span>
+              <span className="font-medium text-slate-800">₹{deliveryFee.toLocaleString('en-IN')}</span>
             </div>
             <div className="flex justify-between font-extrabold text-slate-900 text-base border-t border-slate-100 pt-3 mt-3">
               <span>Total</span>

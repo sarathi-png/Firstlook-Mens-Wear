@@ -10,28 +10,27 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import {
   fetchLoyalty,
+  type LoyaltyCoupon,
   type LoyaltyLimit,
   type LoyaltyPeriod,
   type LoyaltyResponse
 } from '@/lib/api'
 import {
-  DELIVERY_FEE,
   computeCouponDiscount,
   loadAppliedCoupon,
   normalizeCode,
+  normalizeRuleOptions,
   saveAppliedCoupon,
-  type AppliedCoupon
+  type AppliedCoupon,
+  type CouponEligibility
 } from '@/lib/couponMath'
 
 export type CouponMessage = { kind: 'ok' | 'error' | 'info'; text: string } | null
 
-type LookupResult = {
-  code: string
-  type: 'percentage' | 'fixed'
-  value: number
-  minOrder: number
-  maxDiscount?: number | null
-  expiresAt?: string | null
+type LookupResult = LoyaltyCoupon
+
+function eligibilityOf(value: unknown): CouponEligibility {
+  return value === 'criteria' ? 'criteria' : 'general'
 }
 
 function fromPublic(c: LookupResult): AppliedCoupon {
@@ -42,7 +41,11 @@ function fromPublic(c: LookupResult): AppliedCoupon {
     minOrder: c.minOrder,
     maxDiscount: c.maxDiscount ?? null,
     expiresAt: c.expiresAt ?? null,
-    isReward: false
+    isReward: false,
+    eligibility: eligibilityOf(c.eligibility),
+    minItems: Number(c.minItems || 0),
+    ruleOptions: normalizeRuleOptions(c.ruleOptions),
+    customRule: c.customRule ?? null
   }
 }
 
@@ -76,11 +79,15 @@ function sameCoupon(a: AppliedCoupon, b: AppliedCoupon): boolean {
     a.minOrder === b.minOrder &&
     (a.maxDiscount ?? null) === (b.maxDiscount ?? null) &&
     (a.expiresAt ?? null) === (b.expiresAt ?? null) &&
-    Boolean(a.isReward) === Boolean(b.isReward)
+    Boolean(a.isReward) === Boolean(b.isReward) &&
+    (a.eligibility ?? 'general') === (b.eligibility ?? 'general') &&
+    Number(a.minItems ?? 0) === Number(b.minItems ?? 0) &&
+    normalizeRuleOptions(a.ruleOptions).join(',') === normalizeRuleOptions(b.ruleOptions).join(',') &&
+    (a.customRule ?? '') === (b.customRule ?? '')
   )
 }
 
-export function useDiscountZone(subtotal: number) {
+export function useDiscountZone(subtotal: number, deliveryFee = 0, itemCount = 0) {
   const { user } = useAuth()
   const [period, setPeriodRaw] = useState<LoyaltyPeriod>('weekly')
   const [limit, setLimit] = useState<LoyaltyLimit>(10)
@@ -96,7 +103,7 @@ export function useDiscountZone(subtotal: number) {
 
   useEffect(() => {
     let cancelled = false
-    fetchLoyalty({ period, limit })
+    fetchLoyalty({ period, limit, subtotal, items: itemCount })
       .then((data) => {
         if (!cancelled) setResult({ key: requestKey, data, error: null })
       })
@@ -112,7 +119,7 @@ export function useDiscountZone(subtotal: number) {
     return () => {
       cancelled = true
     }
-  }, [period, limit, authKey, requestKey, reloadTick])
+  }, [period, limit, authKey, requestKey, reloadTick, subtotal, itemCount])
 
   const loading = result.key !== requestKey
   const data = result.key === requestKey ? result.data : null
@@ -157,7 +164,7 @@ export function useDiscountZone(subtotal: number) {
 
   const applyOffer = useCallback(
     (coupon: AppliedCoupon) => {
-      const calc = computeCouponDiscount(subtotal, coupon)
+      const calc = computeCouponDiscount(subtotal, coupon, itemCount)
       setCouponInputRaw(coupon.code)
       if (!calc.ok) {
         setSavedCoupon(null)
@@ -172,7 +179,7 @@ export function useDiscountZone(subtotal: number) {
         text: `${coupon.code} applied — you save ₹${calc.discount.toLocaleString('en-IN')}.`
       })
     },
-    [subtotal]
+    [subtotal, itemCount]
   )
 
   const applyCoupon = useCallback(
@@ -188,7 +195,7 @@ export function useDiscountZone(subtotal: number) {
       if (!found) {
         setChecking(true)
         try {
-          const fresh = await fetchLoyalty({ period, limit, code })
+          const fresh = await fetchLoyalty({ period, limit, code, subtotal, items: itemCount })
           found = fromResponse(code, fresh)
           if (found) {
             setResult((prev) =>
@@ -214,7 +221,7 @@ export function useDiscountZone(subtotal: number) {
         })
         return
       }
-      const calc = computeCouponDiscount(subtotal, found)
+      const calc = computeCouponDiscount(subtotal, found, itemCount)
       setSavedCoupon(found)
       if (!calc.ok) {
         saveAppliedCoupon(null)
@@ -227,7 +234,7 @@ export function useDiscountZone(subtotal: number) {
         text: `${found.code} applied — you save ₹${calc.discount.toLocaleString('en-IN')}.`
       })
     },
-    [couponInput, data, period, limit, requestKey, subtotal]
+    [couponInput, data, period, limit, requestKey, subtotal, itemCount]
   )
 
   const clearCoupon = useCallback(() => {
@@ -238,11 +245,11 @@ export function useDiscountZone(subtotal: number) {
   }, [])
 
   const calc = useMemo(
-    () => (applied ? computeCouponDiscount(subtotal, applied) : null),
-    [applied, subtotal]
+    () => (applied ? computeCouponDiscount(subtotal, applied, itemCount) : null),
+    [applied, subtotal, itemCount]
   )
   const discount = calc && calc.ok ? calc.discount : 0
-  const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
+  const total = Math.max(0, subtotal - discount + Math.max(0, Number(deliveryFee) || 0))
 
   /* Reflect live changes in the bag (e.g. subtotal falls below the coupon's min order). */
   const visibleMessage: CouponMessage = useMemo(() => {

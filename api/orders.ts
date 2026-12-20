@@ -15,7 +15,17 @@ import {
 } from './_utils.js'
 import { clientIp } from './_utils.js'
 
+import type { PoolClient } from 'pg'
 import { pool, query, getClient } from './_db.js'
+import {
+  calculateDeliveryFee,
+  DEFAULT_DELIVERY_SETTINGS,
+  ensureCouponColumns,
+  meetsCouponCriteria,
+  normalizeDeliverySettings,
+  normalizeRuleOptions,
+  type DeliverySettings
+} from './_storeRules.js'
 
 const neonConfigured = () => Boolean(pool)
 
@@ -220,7 +230,14 @@ export default async function handler(
     const subtotal = body.items.reduce((sum, item) => sum + item.price * item.qty, 0)
     const code = (body.coupon || '').trim().toUpperCase()
     const discount = code === 'FIRST10' ? Math.round(subtotal * 0.1) : 0
-    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
+    const delivery = calculateDeliveryFee({
+      items: body.items,
+      district: body.district,
+      city: body.city,
+      pinCode: body.pinCode,
+      settings: await loadDeliverySettings()
+    }).fee
+    const total = Math.max(0, subtotal - discount + delivery)
     const orderCode = newOrderCode()
     orders.unshift({
       id: crypto.randomUUID(),
@@ -228,7 +245,7 @@ export default async function handler(
       ...body,
       subtotal,
       discount,
-      delivery: DELIVERY_FEE,
+      delivery,
       total,
       status: 'confirmed',
       createdAt: new Date().toISOString()
@@ -252,9 +269,47 @@ export default async function handler(
 
 /* ===================================================================== */
 
-const DELIVERY_FEE = 99
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const LOYALTY_CODE_RE = /^FLT(5|10)([WM])-(\d{6}|\d{4})-([A-F0-9]{6})$/
+
+/** Admin delivery settings live in site_settings under 'store_delivery'. */
+async function loadDeliverySettings(): Promise<DeliverySettings> {
+  if (!pool) return DEFAULT_DELIVERY_SETTINGS
+  try {
+    const res = await query(
+      'SELECT value FROM public.site_settings WHERE key = $1 LIMIT 1',
+      ['store_delivery']
+    )
+    return normalizeDeliverySettings(res.rows[0]?.value)
+  } catch {
+    return DEFAULT_DELIVERY_SETTINGS
+  }
+}
+
+async function selectCouponForUpdate(
+  client: PoolClient,
+  code: string
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const c = await client.query(
+      `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count,
+              expires_at, is_active, COALESCE(eligibility, 'general') AS eligibility,
+              COALESCE(min_items, 0) AS min_items,
+              COALESCE(rule_options, '{}'::text[]) AS rule_options
+       FROM public.coupons WHERE code = $1 FOR UPDATE`,
+      [code]
+    )
+    return c.rows[0] as Record<string, unknown> | undefined
+  } catch (err) {
+    if ((err as { code?: string }).code !== '42703') throw err
+    const c = await client.query(
+      `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count, expires_at, is_active
+       FROM public.coupons WHERE code = $1 FOR UPDATE`,
+      [code]
+    )
+    return c.rows[0] as Record<string, unknown> | undefined
+  }
+}
 
 /**
  * Personal reward coupons (issued by /api/loyalty) embed the period bucket and
@@ -311,6 +366,12 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
   const existing = idempotencyKey ? await findByIdempotencyKey(idempotencyKey) : null
   if (existing) return existing
 
+  const couponCode = (body.coupon || '').trim().toUpperCase()
+  if (couponCode) {
+    await ensureCouponColumns().catch(() => undefined)
+  }
+  const deliverySettings = await loadDeliverySettings()
+
   const client = await getClient()
   try {
     await client.query('BEGIN')
@@ -366,7 +427,7 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
 
     /* ---- Coupon (validated against DB, usage counted atomically) ---- */
     let discount = 0
-    const couponCode = (body.coupon || '').trim().toUpperCase()
+    const itemCount = lines.reduce((sum, l) => sum + l.qty, 0)
     if (couponCode) {
       if (
         LOYALTY_CODE_RE.test(couponCode) &&
@@ -378,16 +439,29 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
       ) {
         throw new OrderError(400, 'This reward coupon is linked to another customer account')
       }
-      const c = await client.query(
-        `SELECT id, discount_type, discount_value, min_order, max_discount, max_uses, used_count, expires_at, is_active
-         FROM public.coupons WHERE code = $1 FOR UPDATE`,
-        [couponCode]
-      )
-      const row = c.rows[0] as Record<string, unknown> | undefined
+      const row = await selectCouponForUpdate(client, couponCode)
       const expired = row?.expires_at ? new Date(String(row.expires_at)) < new Date() : false
       const exhausted = row?.max_uses != null && Number(row.used_count ?? 0) >= Number(row.max_uses)
-      if (!row || !row.is_active || expired || exhausted || subtotal < Number(row.min_order ?? 0)) {
+      if (!row || !row.is_active || expired || exhausted) {
         throw new OrderError(400, 'This coupon is invalid, expired or not applicable to your order')
+      }
+      const eligibility = row.eligibility === 'criteria' ? 'criteria' : 'general'
+      const qualifies = meetsCouponCriteria(
+        {
+          eligibility,
+          minOrder: Number(row.min_order ?? 0),
+          minItems: Number(row.min_items ?? 0),
+          ruleOptions: normalizeRuleOptions(row.rule_options)
+        },
+        { subtotal, itemCount }
+      )
+      if (!qualifies) {
+        throw new OrderError(
+          400,
+          eligibility === 'criteria'
+            ? 'This coupon is not applicable yet — complete its eligibility criteria to use it'
+            : 'This coupon is invalid, expired or not applicable to your order'
+        )
       }
       const value = Number(row.discount_value)
       discount = row.discount_type === 'fixed' ? value : Math.round((subtotal * value) / 100)
@@ -396,7 +470,16 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
       await client.query('UPDATE public.coupons SET used_count = used_count + 1 WHERE id = $1', [row.id])
     }
 
-    const total = Math.max(0, subtotal - discount + DELIVERY_FEE)
+    /* ---- Delivery fee (weight slab + distance tariff + admin surcharge) ---- */
+    const delivery = calculateDeliveryFee({
+      items: lines,
+      district: body.district,
+      city: body.city,
+      pinCode: body.pinCode,
+      settings: deliverySettings
+    }).fee
+
+    const total = Math.max(0, subtotal - discount + delivery)
 
     /* ---- Insert order (retry on the rare order_code collision) ---- */
     const orderId = crypto.randomUUID()
@@ -417,7 +500,7 @@ async function placeOrderNeon(body: OrderBody, idempotencyKey?: string): Promise
             orderId, orderCode, body.customerName.trim(), body.phone.trim(), body.email || null,
             `${body.address.trim()}, ${body.city.trim()} ${body.pinCode.trim()}`,
             body.city.trim(), body.pinCode.trim(), body.paymentMethod,
-            subtotal, discount, DELIVERY_FEE, total,
+            subtotal, discount, delivery, total,
             couponCode || null, idempotencyKey ?? null
           ]
         )

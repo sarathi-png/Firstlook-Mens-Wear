@@ -16,12 +16,7 @@ import {
 import { useProducts } from '@/hooks/useProducts'
 import { useStoreHighlights } from '@/hooks/useStoreHighlights'
 import { getHighlightIcon } from '@/lib/highlights'
-import { hasProductTag } from '@/lib/catalog'
-import { useCart } from '@/contexts/CartContext'
-import { useToast } from '@/contexts/ToastContext'
-import { ProductCard } from '@/components/ProductCard'
 import { HeroCardStack } from '@/components/HeroCardStack'
-import type { Product } from '@/lib/api'
 
 const CATEGORY_CARDS = [
   {
@@ -49,53 +44,16 @@ const CATEGORY_CARDS = [
 export default function Home() {
   const { products, loading } = useProducts()
   const { highlights } = useStoreHighlights()
-  const { add } = useCart()
-  const { showToast } = useToast()
 
   const list = useMemo(() => products ?? [], [products])
 
-  // Automatic tags (see src/lib/catalog.ts):
-  //  Trending    → products with sales, highest sellers first
-  //  New Arrival → products uploaded in the last 30 days, newest first
-  //  Featured    → everything else
-  const trending = useMemo(
-    () =>
-      list
-        .filter((p) => hasProductTag(p, 'Trending'))
-        .sort((a, b) => Number(b.sold ?? 0) - Number(a.sold ?? 0))
-        .slice(0, 8),
-    [list]
-  )
-
-  const featured = useMemo(
-    () => list.filter((p) => hasProductTag(p, 'Featured')).slice(0, 8),
-    [list]
-  )
-
-  const spotlight = useMemo(
-    () => (trending.length ? trending : featured.length ? featured : list).slice(0, 8),
-    [trending, featured, list]
-  )
-
+  /* Only the 3D-style hero card stack showcases live products on the landing
+     page; the open Trending / New Arrivals / Featured product grids live on
+     /shop instead. */
   const heroProducts = useMemo(
-    () => spotlight.filter((p) => p.image || p.images?.length).slice(0, 6),
-    [spotlight]
-  )
-
-  const newArrivals = useMemo(
-    () =>
-      list
-        .filter((p) => hasProductTag(p, 'New Arrival'))
-        .sort((a, b) => (Date.parse(b.createdAt ?? '') || 0) - (Date.parse(a.createdAt ?? '') || 0))
-        .slice(0, 4),
+    () => list.filter((p) => p.image || p.images?.length).slice(0, 6),
     [list]
   )
-
-  const handleAdd = (product: Product, size: string) => {
-    if (product.stock <= 0) return
-    add(product, size, 1)
-    showToast(`Added to bag (size ${size})`, product.name)
-  }
 
   return (
     <div className="bg-[#F4F5F7] dark:bg-[#0b0e14]">
@@ -134,7 +92,7 @@ export default function Home() {
               </div>
               <div className="flex flex-wrap gap-x-6 gap-y-2 mt-7 text-[12px] text-slate-300">
                 <span className="inline-flex items-center gap-1.5">
-                  <BadgeCheck className="w-4 h-4 text-emerald-400" /> Flat ₹99 delivery
+                  <BadgeCheck className="w-4 h-4 text-emerald-400" /> Delivery across Tamil Nadu
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <BadgeCheck className="w-4 h-4 text-emerald-400" /> 7-day returns
@@ -206,50 +164,6 @@ export default function Home() {
         </section>
       )}
 
-      {/* Trending products — top sellers */}
-      <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
-        <div className="flex items-end justify-between mb-5">
-          <div>
-            <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">
-              {trending.length ? 'Best sellers' : 'Handpicked for you'}
-            </div>
-            <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
-              Trending right now
-            </h2>
-          </div>
-          <Link
-            to={trending.length ? '/shop?flag=Trending' : '/shop'}
-            className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1"
-          >
-            Shop all <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-        {loading ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden animate-pulse">
-                <div className="aspect-[4/5] bg-slate-200" />
-                <div className="p-4 space-y-2">
-                  <div className="h-3 w-1/3 bg-slate-200 rounded" />
-                  <div className="h-4 w-3/4 bg-slate-200 rounded" />
-                  <div className="h-5 w-1/2 bg-slate-200 rounded" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : spotlight.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
-            New styles are dropping soon. Check back shortly!
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {spotlight.map((p) => (
-              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
-            ))}
-          </div>
-        )}
-      </section>
-
       {/* Promo banners */}
       <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
         <div className="grid md:grid-cols-3 gap-4">
@@ -294,50 +208,6 @@ export default function Home() {
           </Link>
         </div>
       </section>
-
-      {/* New arrivals */}
-      {newArrivals.length > 0 && (
-        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
-          <div className="flex items-end justify-between mb-5">
-            <div>
-              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Just landed</div>
-              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
-                New arrivals
-              </h2>
-            </div>
-            <Link to="/shop?flag=New%20Arrival" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
-              View all <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {newArrivals.map((p) => (
-              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Featured — the rest of the catalog */}
-      {featured.length > 0 && (
-        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12 pb-14">
-          <div className="flex items-end justify-between mb-5">
-            <div>
-              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Curated essentials</div>
-              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
-                Featured products
-              </h2>
-            </div>
-            <Link to="/shop?flag=Featured" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
-              View all <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {featured.map((p) => (
-              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   )
 }

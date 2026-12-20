@@ -15,6 +15,7 @@ import {
 } from './_utils.js'
 import { clientIp } from './_utils.js'
 import { pool, query } from './_db.js'
+import { COUPON_RULE_KEYS, ensureCouponColumns } from './_storeRules.js'
 
 const neonConfigured = () => Boolean(pool)
 
@@ -32,7 +33,12 @@ const CouponSchema = z.object({
   maxUses: z.number().int().positive().nullable().optional(),
   startsAt: z.string().nullable().optional(),
   expiresAt: z.string().nullable().optional(),
-  isActive: z.boolean().default(true)
+  isActive: z.boolean().default(true),
+  /* Eligibility: 'general' = all customers, 'criteria' = hidden until rules are met. */
+  eligibility: z.enum(['general', 'criteria']).default('general'),
+  minItems: z.number().int().nonnegative().default(0),
+  ruleOptions: z.array(z.enum(COUPON_RULE_KEYS)).default([]),
+  customRule: z.string().trim().max(160).nullable().optional()
 })
 
 /** Accepts either an ISO timestamp or a plain YYYY-MM-DD date (expires end-of-day UTC). */
@@ -60,6 +66,10 @@ type Coupon = {
   startsAt?: string | null
   expiresAt?: string | null
   isActive: boolean
+  eligibility?: 'general' | 'criteria'
+  minItems?: number
+  ruleOptions?: string[]
+  customRule?: string | null
   createdAt: string
 }
 
@@ -115,17 +125,26 @@ export default async function handler(
       startsAt: body.startsAt ?? null,
       expiresAt: toTimestamp(body.expiresAt),
       isActive: Boolean(body.isActive ?? true),
+      eligibility: body.eligibility ?? 'general',
+      minItems: Number(body.minItems ?? 0),
+      ruleOptions: body.ruleOptions ?? [],
+      customRule: body.customRule?.trim() || null,
       createdAt: new Date().toISOString()
     }
     try {
       if (neonConfigured()) {
+        await ensureCouponColumns().catch((err) =>
+          console.warn('[api/coupons] could not ensure eligibility columns:', err)
+        )
         await query(
           `INSERT INTO public.coupons
-             (id, code, discount_type, discount_value, min_order, max_discount, max_uses, expires_at, is_active, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             (id, code, discount_type, discount_value, min_order, max_discount, max_uses, expires_at, is_active, created_at,
+              eligibility, min_items, rule_options, custom_rule)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
           [
             coupon.id, coupon.code, toDbType(coupon.type), coupon.value, coupon.minOrder,
-            coupon.maxDiscount, coupon.maxUses, coupon.expiresAt, coupon.isActive, coupon.createdAt
+            coupon.maxDiscount, coupon.maxUses, coupon.expiresAt, coupon.isActive, coupon.createdAt,
+            coupon.eligibility ?? 'general', coupon.minItems ?? 0, coupon.ruleOptions ?? [], coupon.customRule ?? null
           ]
         )
       } else {
@@ -158,6 +177,9 @@ export default async function handler(
     }
     try {
       if (neonConfigured()) {
+        await ensureCouponColumns().catch((err) =>
+          console.warn('[api/coupons] could not ensure eligibility columns:', err)
+        )
         const sets: string[] = []
         const values: unknown[] = []
         const push = (column: string, value: unknown) => {
@@ -172,6 +194,10 @@ export default async function handler(
         if (validation.data.maxUses !== undefined) push('max_uses', validation.data.maxUses ?? null)
         if (validation.data.expiresAt !== undefined) push('expires_at', toTimestamp(validation.data.expiresAt))
         if (validation.data.isActive !== undefined) push('is_active', validation.data.isActive)
+        if (validation.data.eligibility !== undefined) push('eligibility', validation.data.eligibility)
+        if (validation.data.minItems !== undefined) push('min_items', validation.data.minItems)
+        if (validation.data.ruleOptions !== undefined) push('rule_options', validation.data.ruleOptions)
+        if (validation.data.customRule !== undefined) push('custom_rule', validation.data.customRule?.trim() || null)
         if (sets.length === 0) {
           sendJson(res, 400, { error: 'No fields to update' })
           return
@@ -245,14 +271,37 @@ function toDbType(type: 'percentage' | 'fixed'): 'percent' | 'fixed' {
 }
 
 async function listCouponsNeon(): Promise<Coupon[]> {
-  const rows = await query(
-    `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
-            max_discount AS "maxDiscount", max_uses AS "maxUses", used_count AS "usedCount",
-            expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"
-     FROM public.coupons
-     ORDER BY created_at DESC`
+  await ensureCouponColumns().catch((err) =>
+    console.warn('[api/coupons] could not ensure eligibility columns:', err)
   )
-  return (rows.rows as Array<Record<string, unknown>>).map((r) => ({
+  try {
+    const rows = await query(
+      `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
+              max_discount AS "maxDiscount", max_uses AS "maxUses", used_count AS "usedCount",
+              expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt",
+              COALESCE(eligibility, 'general') AS eligibility,
+              COALESCE(min_items, 0) AS "minItems",
+              COALESCE(rule_options, '{}'::text[]) AS "ruleOptions",
+              custom_rule AS "customRule"
+       FROM public.coupons
+       ORDER BY created_at DESC`
+    )
+    return (rows.rows as Array<Record<string, unknown>>).map((r) => mapCouponRow(r))
+  } catch (err) {
+    if ((err as { code?: string }).code !== '42703') throw err
+    const rows = await query(
+      `SELECT id, code, discount_type AS "type", discount_value AS "value", min_order AS "minOrder",
+              max_discount AS "maxDiscount", max_uses AS "maxUses", used_count AS "usedCount",
+              expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"
+       FROM public.coupons
+       ORDER BY created_at DESC`
+    )
+    return (rows.rows as Array<Record<string, unknown>>).map((r) => mapCouponRow(r))
+  }
+}
+
+function mapCouponRow(r: Record<string, unknown>): Coupon {
+  return {
     id: String(r.id ?? ''),
     code: String(r.code ?? ''),
     type: (r.type === 'fixed' ? 'fixed' : 'percentage') as 'percentage' | 'fixed',
@@ -264,6 +313,10 @@ async function listCouponsNeon(): Promise<Coupon[]> {
     startsAt: null,
     expiresAt: r.expiresAt != null ? new Date(String(r.expiresAt)).toISOString() : null,
     isActive: Boolean(r.isActive),
+    eligibility: r.eligibility === 'criteria' ? 'criteria' : 'general',
+    minItems: Number(r.minItems ?? 0),
+    ruleOptions: Array.isArray(r.ruleOptions) ? (r.ruleOptions as unknown[]).map(String) : [],
+    customRule: r.customRule != null ? String(r.customRule) : null,
     createdAt: r.createdAt != null ? new Date(String(r.createdAt)).toISOString() : new Date().toISOString()
-  }))
+  }
 }
