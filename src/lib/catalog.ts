@@ -116,6 +116,51 @@ export interface ProductFilterOptions {
   flag?: string
 }
 
+export type ProductTag = 'New Arrival' | 'Trending' | 'Featured'
+
+/** Products uploaded within this many days are automatically tagged "New Arrival". */
+export const NEW_ARRIVAL_DAYS = 30
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function createdAtMs(product: Product): number | null {
+  if (!product.createdAt) return null
+  const ms = Date.parse(product.createdAt)
+  return Number.isFinite(ms) ? ms : null
+}
+
+/**
+ * Tags are derived automatically from the product's upload date and sales:
+ *  - "New Arrival": uploaded within the last {@link NEW_ARRIVAL_DAYS} days
+ *  - "Trending": has at least one sale (any product with `sold > 0`)
+ *  - "Featured": everything else (neither new nor trending)
+ * Seeded/legacy products without an upload date fall back to their stored flags.
+ */
+export function getProductTags(product: Product, now: number = Date.now()): ProductTag[] {
+  const created = createdAtMs(product)
+  if (created === null) {
+    const stored = (product.flags ?? []).map((f) => f.toLowerCase())
+    const legacy: ProductTag[] = []
+    if (product.isNewArrival || stored.includes('new arrival')) legacy.push('New Arrival')
+    if (product.isTrending || stored.includes('trending')) legacy.push('Trending')
+    if (product.isFeatured || stored.includes('featured')) legacy.push('Featured')
+    return legacy
+  }
+
+  const isNew = created <= now + DAY_MS && now - created <= NEW_ARRIVAL_DAYS * DAY_MS
+  const isTrending = Number(product.sold ?? 0) > 0
+  const tags: ProductTag[] = []
+  if (isNew) tags.push('New Arrival')
+  if (isTrending) tags.push('Trending')
+  if (!isNew && !isTrending) tags.push('Featured')
+  return tags
+}
+
+/** Case-insensitive tag check (e.g. `hasProductTag(p, 'trending')`). */
+export function hasProductTag(product: Product, tag: string, now: number = Date.now()): boolean {
+  const wanted = tag.trim().toLowerCase()
+  return getProductTags(product, now).some((t) => t.toLowerCase() === wanted)
+}
+
 export function normalizeCategory(value: string | null | undefined): string {
   return (value ?? '').trim().toLowerCase()
 }
@@ -170,9 +215,8 @@ export function filterProducts(
       if (filters.sizeFilter && !(product.sizes ?? []).includes(filters.sizeFilter)) {
         return false
       }
-      if (wantedFlag) {
-        const flags = (product.flags ?? []).map((f) => f.toLowerCase())
-        if (!flags.includes(wantedFlag)) return false
+      if (wantedFlag && !hasProductTag(product, wantedFlag)) {
+        return false
       }
       return true
     })
@@ -186,6 +230,16 @@ export function filterProducts(
         const bt = B.createdAt ? new Date(B.createdAt).getTime() : 0
         if (bt !== at) return bt - at
         return b.index - a.index
+      }
+      /* Tag views are ordered by what defines them: trending by units sold, new arrivals by upload date. */
+      if (wantedFlag === 'trending') {
+        const diff = Number(B.sold ?? 0) - Number(A.sold ?? 0)
+        if (diff !== 0) return diff
+      }
+      if (wantedFlag === 'new arrival') {
+        const at = createdAtMs(A) ?? 0
+        const bt = createdAtMs(B) ?? 0
+        if (bt !== at) return bt - at
       }
       return a.index - b.index
     })

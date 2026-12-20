@@ -591,7 +591,7 @@ function AdminProducts({ onAdd, onEdit }: { onAdd: () => void; onEdit: (p: Produ
               <th className="text-left">Category</th>
               <th className="text-left">Price</th>
               <th className="text-left">Stock</th>
-              <th className="text-left">Flags</th>
+              <th className="text-left">Tags</th>
               <th className="text-left">Actions</th>
             </tr>
           </thead>
@@ -666,7 +666,6 @@ function AdminProducts({ onAdd, onEdit }: { onAdd: () => void; onEdit: (p: Produ
 /* ---------------------------------------------------------------- Add / Edit product */
 
 const ALL_SIZES = ['S', 'M', 'L', 'XL']
-const FLAG_OPTIONS = ['New Arrival', 'Trending', 'Featured']
 
 function AdminAddProduct({
   editing,
@@ -689,8 +688,7 @@ function AdminAddProduct({
     originalPrice: editing?.originalPrice != null ? String(editing.originalPrice) : '',
     stock: editing?.stock != null ? String(editing.stock) : '',
     imageUrl: editing?.imageUrl || editing?.image || '',
-    sizes: editing?.sizes?.length ? editing.sizes : ALL_SIZES,
-    flags: editing?.flags ?? []
+    sizes: editing?.sizes?.length ? editing.sizes : ALL_SIZES
   }))
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -775,15 +773,6 @@ function AdminAddProduct({
     }
   }
 
-  const toggleFlag = (flag: string) => {
-    setForm((prev) => ({
-      ...prev,
-      flags: prev.flags.includes(flag)
-        ? prev.flags.filter((f) => f !== flag)
-        : [...prev.flags, flag]
-    }))
-  }
-
   const handleImageUpload = async (file: File | undefined) => {
     if (!file) return
     setSaveStatus(null)
@@ -855,14 +844,10 @@ function AdminAddProduct({
         originalPrice,
         stock,
         sizeStock: hasSizeStock || editing ? sizeStockMap : undefined,
-        flags: form.flags,
         sizes: form.sizes,
         imageUrl: form.imageUrl.trim() || null,
         images: form.imageUrl.trim() ? [form.imageUrl.trim()] : [],
-        isActive: true,
-        isFeatured: form.flags.includes('Featured'),
-        isNewArrival: form.flags.includes('New Arrival'),
-        isTrending: form.flags.includes('Trending')
+        isActive: true
       }
       if (editing) {
         await updateProduct(editing.id, payload)
@@ -1135,26 +1120,17 @@ function AdminAddProduct({
                   )}
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#A1A1A1] mb-2">Tags / Flags</div>
-                  <div className="flex flex-wrap gap-2">
-                    {FLAG_OPTIONS.map((flag) => {
-                      const active = form.flags.includes(flag)
-                      return (
-                        <button
-                          key={flag}
-                          type="button"
-                          onClick={() => toggleFlag(flag)}
-                          aria-pressed={active}
-                          className={`px-3 h-9 border text-xs font-medium transition-colors ${
-                            active
-                              ? 'bg-[#C6A66B] text-black border-[#C6A66B]'
-                              : 'bg-[#141414] border-[#292929] text-[#A1A1A1] hover:border-white/30'
-                          }`}
-                        >
-                          {flag}
-                        </button>
-                      )
-                    })}
+                  <div className="text-[11px] text-[#A1A1A1] mb-2">Tags (automatic)</div>
+                  <div className="bg-[#141414] border border-[#292929] p-3 text-[11px] leading-relaxed text-[#A1A1A1] space-y-1">
+                    <p>
+                      <span className="text-[#C6A66B] font-semibold">New Arrival</span> — uploaded in the last 30 days.
+                    </p>
+                    <p>
+                      <span className="text-[#C6A66B] font-semibold">Trending</span> — products with sales (highest sellers first).
+                    </p>
+                    <p>
+                      <span className="text-[#C6A66B] font-semibold">Featured</span> — everything else.
+                    </p>
                   </div>
                 </div>
               </div>

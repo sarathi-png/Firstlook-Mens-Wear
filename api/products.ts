@@ -77,7 +77,34 @@ async function saveSizeStock(productId: string, sizeStock: Record<string, number
   }
 }
 
+const NEW_ARRIVAL_WINDOW_DAYS = 30
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Tags are derived automatically from the product's upload date and sales:
+ *  - New Arrival: uploaded within the last 30 days
+ *  - Trending: has at least one sale
+ *  - Featured: everything else
+ * Returns [] when there is no usable upload date (legacy rows keep stored flags).
+ */
+function deriveProductTags(createdAt: unknown, sold: number): string[] {
+  const created = createdAt ? new Date(String(createdAt)).getTime() : NaN
+  if (!Number.isFinite(created)) return []
+  const now = Date.now()
+  const isNew = created <= now + DAY_MS && now - created <= NEW_ARRIVAL_WINDOW_DAYS * DAY_MS
+  const isTrending = sold > 0
+  const tags: string[] = []
+  if (isNew) tags.push('New Arrival')
+  if (isTrending) tags.push('Trending')
+  if (!isNew && !isTrending) tags.push('Featured')
+  return tags
+}
+
 function mapProductRow(row: DbRow): Record<string, unknown> {
+  const sold = Number(row.sold ?? 0)
+  const autoTags = deriveProductTags(row.created_at, sold)
+  const hasAutoTags = autoTags.length > 0
+  const storedFlags = Array.isArray(row.flags) ? (row.flags as string[]) : []
   return {
     id: row.id,
     sku: row.sku,
@@ -91,7 +118,7 @@ function mapProductRow(row: DbRow): Record<string, unknown> {
     basePrice: Number(row.base_price ?? 0),
     originalPrice: row.original_price != null ? Number(row.original_price) : undefined,
     stock: Number(row.stock ?? 0),
-    flags: Array.isArray(row.flags) ? row.flags : [],
+    flags: hasAutoTags ? autoTags : storedFlags,
     sizes:
       Array.isArray(row.sizes) && row.sizes.length ? row.sizes : ['S', 'M', 'L', 'XL'],
     image: row.image_url ?? '',
@@ -99,10 +126,10 @@ function mapProductRow(row: DbRow): Record<string, unknown> {
     images: Array.isArray(row.images) ? row.images : [],
     model3dUrl: row.model_3d_url ?? undefined,
     isActive: row.is_active,
-    isFeatured: row.is_featured,
-    isNewArrival: row.is_new_arrival,
-    isTrending: row.is_trending,
-    sold: Number(row.sold ?? 0),
+    isFeatured: hasAutoTags ? autoTags.includes('Featured') : Boolean(row.is_featured),
+    isNewArrival: hasAutoTags ? autoTags.includes('New Arrival') : Boolean(row.is_new_arrival),
+    isTrending: hasAutoTags ? autoTags.includes('Trending') : Boolean(row.is_trending),
+    sold,
     createdAt: row.created_at,
     sizeStock: mapSizeStock(row.product_variants),
     product_variants: Array.isArray(row.product_variants) ? row.product_variants : []
@@ -182,7 +209,11 @@ export default async function productsHandler(
     if (neonConfigured()) {
       try {
         const conditions = ['p.is_active = true']
-        if (featured) conditions.push('p.is_featured = true')
+        if (featured) {
+          /* Featured = the rest of the catalog: not new (older than 30 days) and no sales yet. */
+          conditions.push(`p.created_at < now() - interval '${NEW_ARRIVAL_WINDOW_DAYS} days'`)
+          conditions.push('COALESCE(p.sold, 0) = 0')
+        }
         const sql = `
           SELECT p.*, c.name AS category_name, c.slug AS category_slug,
                  COALESCE(json_agg(v.*) FILTER (WHERE v.id IS NOT NULL), '[]') AS product_variants

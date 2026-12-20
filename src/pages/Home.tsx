@@ -16,6 +16,7 @@ import {
 import { useProducts } from '@/hooks/useProducts'
 import { useStoreHighlights } from '@/hooks/useStoreHighlights'
 import { getHighlightIcon } from '@/lib/highlights'
+import { hasProductTag } from '@/lib/catalog'
 import { useCart } from '@/contexts/CartContext'
 import { useToast } from '@/contexts/ToastContext'
 import { ProductCard } from '@/components/ProductCard'
@@ -53,21 +54,40 @@ export default function Home() {
 
   const list = useMemo(() => products ?? [], [products])
 
-  const featured = useMemo(() => {
-    const flagged = list.filter(
-      (p) => p.isFeatured || (p.flags ?? []).some((f) => /featured|trending|new/i.test(f))
-    )
-    const source = flagged.length ? flagged : list
-    return source.slice(0, 8)
-  }, [list])
+  // Automatic tags (see src/lib/catalog.ts):
+  //  Trending    → products with sales, highest sellers first
+  //  New Arrival → products uploaded in the last 30 days, newest first
+  //  Featured    → everything else
+  const trending = useMemo(
+    () =>
+      list
+        .filter((p) => hasProductTag(p, 'Trending'))
+        .sort((a, b) => Number(b.sold ?? 0) - Number(a.sold ?? 0))
+        .slice(0, 8),
+    [list]
+  )
+
+  const featured = useMemo(
+    () => list.filter((p) => hasProductTag(p, 'Featured')).slice(0, 8),
+    [list]
+  )
+
+  const spotlight = useMemo(
+    () => (trending.length ? trending : featured.length ? featured : list).slice(0, 8),
+    [trending, featured, list]
+  )
 
   const heroProducts = useMemo(
-    () => (featured.length ? featured : list).filter((p) => p.image || p.images?.length).slice(0, 6),
-    [featured, list]
+    () => spotlight.filter((p) => p.image || p.images?.length).slice(0, 6),
+    [spotlight]
   )
 
   const newArrivals = useMemo(
-    () => list.filter((p) => (p.flags ?? []).includes('New Arrival')).slice(0, 4),
+    () =>
+      list
+        .filter((p) => hasProductTag(p, 'New Arrival'))
+        .sort((a, b) => (Date.parse(b.createdAt ?? '') || 0) - (Date.parse(a.createdAt ?? '') || 0))
+        .slice(0, 4),
     [list]
   )
 
@@ -186,16 +206,21 @@ export default function Home() {
         </section>
       )}
 
-      {/* Featured products */}
+      {/* Trending products — top sellers */}
       <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12">
         <div className="flex items-end justify-between mb-5">
           <div>
-            <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Handpicked for you</div>
+            <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">
+              {trending.length ? 'Best sellers' : 'Handpicked for you'}
+            </div>
             <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
               Trending right now
             </h2>
           </div>
-          <Link to="/shop" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+          <Link
+            to={trending.length ? '/shop?flag=Trending' : '/shop'}
+            className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1"
+          >
             Shop all <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
@@ -212,13 +237,13 @@ export default function Home() {
               </div>
             ))}
           </div>
-        ) : featured.length === 0 ? (
+        ) : spotlight.length === 0 ? (
           <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
             New styles are dropping soon. Check back shortly!
           </div>
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
-            {featured.map((p) => (
+            {spotlight.map((p) => (
               <ProductCard key={p.id} product={p} onAdd={handleAdd} />
             ))}
           </div>
@@ -286,6 +311,28 @@ export default function Home() {
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
             {newArrivals.map((p) => (
+              <ProductCard key={p.id} product={p} onAdd={handleAdd} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Featured — the rest of the catalog */}
+      {featured.length > 0 && (
+        <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-12 pb-14">
+          <div className="flex items-end justify-between mb-5">
+            <div>
+              <div className="text-[11px] tracking-[0.16em] text-rose-600 font-bold uppercase">Curated essentials</div>
+              <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-tight text-slate-900 mt-1">
+                Featured products
+              </h2>
+            </div>
+            <Link to="/shop?flag=Featured" className="text-[13px] font-semibold text-slate-600 hover:text-rose-600 inline-flex items-center gap-1">
+              View all <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-5">
+            {featured.map((p) => (
               <ProductCard key={p.id} product={p} onAdd={handleAdd} />
             ))}
           </div>

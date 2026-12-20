@@ -7,6 +7,8 @@ import { Link } from 'react-router-dom'
 import { ShoppingBag } from 'lucide-react'
 import type { Product } from '@/lib/api'
 
+import { getProductTags } from '@/lib/catalog'
+
 interface ProductCardProps {
   product: Product
   onAdd?: (product: Product, size: string) => void
@@ -23,10 +25,10 @@ export function ProductCard({ product, onAdd }: ProductCardProps) {
   const selectedStock = sizes.length ? stockFor(selectedSize) : product.stock
   const isOut = product.stock === 0 || selectedStock <= 0
 
-  const flags: string[] = product.flags ?? []
-  const flagLabel = flags.includes('New Arrival')
+  const tags = getProductTags(product)
+  const flagLabel = tags.includes('New Arrival')
     ? 'NEW'
-    : flags.includes('Trending')
+    : tags.includes('Trending')
       ? 'TRENDING'
       : null
   const discount =
