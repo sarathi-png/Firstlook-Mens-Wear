@@ -1000,9 +1000,9 @@ async function updateOrderStatusNeon(
     const ins = await client.query(
       `INSERT INTO public.notifications
          (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience,
-          status, metadata, order_code, delivery, created_at, reviewed_at, reviewed_by)
+          status, metadata, order_code, delivery, sent_at, created_at, reviewed_at, reviewed_by)
        VALUES ($1, 'order_update', $2, $3, $4, $5, $6, 'customer',
-               'approved', $7::jsonb, $8, $9::jsonb, $10, $10, 'system: order status')
+               'approved', $7::jsonb, $8, $9::jsonb, NULL, $10, $10, 'system: order status')
        RETURNING *`,
       [
         crypto.randomUUID(),
