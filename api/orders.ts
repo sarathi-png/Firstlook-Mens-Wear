@@ -1002,15 +1002,14 @@ async function updateOrderStatusNeon(
       inApp: { status: 'available' },
       email: { status: 'pending' }
     }
-    try {
-    await client.query('INSERT INTO public.notifications ' +
+    const ins = await client.query('INSERT INTO public.notifications ' +
       '(id, type, title, message, recipient_email, recipient_phone, recipient_name, audience, ' +
       'status, metadata, order_code, delivery, sent_at, created_at, reviewed_at, reviewed_by) ' +
-      'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+      'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *',
       [crypto.randomUUID(), 'order_update', draft.title, draft.message,
        textOrNull(current.email), textOrNull(current.phone), textOrNull(current.customer_name), 'customer',
        'approved', JSON.stringify(draft.metadata), orderCode, JSON.stringify(pendingDelivery),
-       NULL, nowIso, nowIso, 'system: order status'])
+       null, nowIso, nowIso, 'system: order status'])
     notificationDraft = mapNotificationRow(ins.rows[0] as Record<string, unknown>)
     await client.query('COMMIT')
   } catch (err) {
