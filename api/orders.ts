@@ -218,10 +218,18 @@ const STATUS_LABELS: Record<string, string> = {
   refunded: 'Refunded'
 }
 
-/** Legacy `processing` rows are treated as Packed. */
+/** Legacy `processing` rows are treated as Packed for display, but we also allow
+ * admins to "upgrade" a processing order to packed status so the timestamp is set
+ * and the UI shows the consistent Packed state. */
 function normalizeStoredStatus(raw: string): string {
   const status = (raw || '').trim().toLowerCase()
   return status === 'processing' ? 'packed' : status
+}
+
+/** When an order is stuck in legacy 'processing' status, allow 'packed' as a no-op
+ * transition that just sets packed_at = created_at to bring it in line with the new schema. */
+function isLegacyProcessing(rawStatus: string): boolean {
+  return (rawStatus || '').trim().toLowerCase() === 'processing'
 }
 
 function statusLabel(status: string): string {
@@ -247,6 +255,11 @@ function transitionError(current: string, target: string): string | null {
     return `An order that is ${statusLabel(current).toLowerCase()} cannot be marked as ${statusLabel(target).toLowerCase()}.`
   }
   return null
+}
+
+/** Override for legacy orders: processing → packed is allowed as a cleanup transition. */
+function canTransitionUnchecked(rawStatus: string, target: string): boolean {
+  return rawStatus.trim().toLowerCase() === 'processing' && target === 'packed'
 }
 
 function normalizeOrderCode(raw: string): string | null {
@@ -883,7 +896,7 @@ async function updateOrderStatusNeon(
   await ensureNotificationsSchema()
 
   const client = await getClient()
-  let updatedOrder: OrderDto | null = null
+  let currentOrder: OrderDto | null = null
   let notificationDraft: NotificationRecord | null = null
   try {
     await client.query('BEGIN')
@@ -905,9 +918,15 @@ async function updateOrderStatusNeon(
       | undefined
     if (!current) throw new OrderError(404, 'Order not found')
 
-    const rawStatus = String(current.status || '').toLowerCase()
+    const rawStatus = String(current.status || '').trim().toLowerCase()
     const currentStatus = normalizeStoredStatus(rawStatus)
-    const problem = transitionError(currentStatus, target)
+
+    /* Allow legacy processing → packed as a "reconciliation" transition. */
+    const isLegacyProcessing = rawStatus === 'processing'
+    const problem =
+      isLegacyProcessing && target === 'packed'
+        ? null
+        : transitionError(currentStatus, target)
     if (problem) throw new OrderError(409, problem)
 
     const now = new Date()
@@ -928,7 +947,7 @@ async function updateOrderStatusNeon(
       params.push(tracking || null)
       sets.push(`tracking_number = $${params.length}`)
       /* Legacy 'processing' orders were already packed before timestamps existed. */
-      if (rawStatus === 'processing') sets.push('packed_at = COALESCE(packed_at, created_at)')
+      if (isLegacyProcessing) sets.push('packed_at = COALESCE(packed_at, created_at)')
     } else if (target === 'delivered') {
       setTimestamp('delivered_at')
     } else if (target === 'cancelled') {
@@ -946,7 +965,7 @@ async function updateOrderStatusNeon(
       | { data: Record<string, unknown>; items: unknown }
       | undefined
     if (!detailRow) throw new Error('Updated order could not be reloaded')
-    updatedOrder = mapOrderDto(detailRow.data || {}, detailRow.items)
+    currentOrder = mapOrderDto(detailRow.data || {}, detailRow.items)
 
     const draft = buildOrderStatusNotification(
       {
@@ -991,7 +1010,7 @@ async function updateOrderStatusNeon(
     client.release()
   }
 
-  if (!updatedOrder || !notificationDraft) throw new Error('Order update did not complete')
+  if (!currentOrder || !notificationDraft) throw new Error('Order update did not complete')
   let notification = notificationDraft
   const delivery = await attemptNotificationDelivery({
     audience: 'customer',
@@ -1015,7 +1034,7 @@ async function updateOrderStatusNeon(
     notification = { ...notification, delivery, sentAt }
   }
 
-  return { order: updatedOrder, notification, delivery, storage: 'neon' }
+  return { order: currentOrder, notification, delivery, storage: 'neon' }
 }
 
 async function updateOrderStatusMemory(
@@ -1027,8 +1046,13 @@ async function updateOrderStatusMemory(
   const order = orders.find((o) => o.orderCode === orderCode)
   if (!order) throw new OrderError(404, 'Order not found')
 
-  const currentStatus = normalizeStoredStatus(order.status)
-  const problem = transitionError(currentStatus, target)
+  const rawStatus = order.status.trim().toLowerCase()
+  const currentStatus = normalizeStoredStatus(rawStatus)
+  const isLegacyProcessing = rawStatus === 'processing'
+  const problem =
+    isLegacyProcessing && target === 'packed'
+      ? null
+      : transitionError(currentStatus, target)
   if (problem) throw new OrderError(409, problem)
 
   const now = new Date()
