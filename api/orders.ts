@@ -920,14 +920,10 @@ async function updateOrderStatusNeon(
   let notificationDraft: NotificationRecord | null = null
   try {
     await client.query('BEGIN')
-    /* Check if it's a legacy UUID order (without #FL- prefix). */
-    const isUuidOrder = ORDER_ID_RE.test(orderCode) && !orderCode.startsWith('#')
+    /* Search by order_code column for #FL-YYYY-NNNNNN format */
     const currentRes = await client.query(
-      isUuidOrder
-        ? `SELECT id, order_code, customer_name, email, phone, total, status
-           FROM public.orders WHERE id = $1::uuid FOR UPDATE`
-        : `SELECT id, order_code, customer_name, email, phone, total, status
-           FROM public.orders WHERE order_code = $1 FOR UPDATE`,
+      `SELECT id, order_code, customer_name, email, phone, total, status
+       FROM public.orders WHERE order_code = $1 FOR UPDATE`,
       [orderCode]
     )
     const current = currentRes.rows[0] as
@@ -1006,26 +1002,15 @@ async function updateOrderStatusNeon(
       inApp: { status: 'available' },
       email: { status: 'pending' }
     }
-    const ins = await client.query(
-      `INSERT INTO public.notifications
-         (id, type, title, message, recipient_email, recipient_phone, recipient_name, audience,
-          status, metadata, order_code, delivery, sent_at, created_at, reviewed_at, reviewed_by)
-       VALUES ($1, 'order_update', $2, $3, $4, $5, $6, 'customer',
-               'approved', $7::jsonb, $8, $9::jsonb, NULL, $10, $10, 'system: order status')
-       RETURNING *`,
-      [
-        crypto.randomUUID(),
-        draft.title,
-        draft.message,
-        textOrNull(current.email),
-        textOrNull(current.phone),
-        textOrNull(current.customer_name),
-        JSON.stringify(draft.metadata),
-        orderCode,
-        JSON.stringify(pendingDelivery),
-        nowIso
-      ]
-    )
+    try {
+    await client.query('INSERT INTO public.notifications ' +
+      '(id, type, title, message, recipient_email, recipient_phone, recipient_name, audience, ' +
+      'status, metadata, order_code, delivery, sent_at, created_at, reviewed_at, reviewed_by) ' +
+      'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+      [crypto.randomUUID(), 'order_update', draft.title, draft.message,
+       textOrNull(current.email), textOrNull(current.phone), textOrNull(current.customer_name), 'customer',
+       'approved', JSON.stringify(draft.metadata), orderCode, JSON.stringify(pendingDelivery),
+       NULL, nowIso, nowIso, 'system: order status'])
     notificationDraft = mapNotificationRow(ins.rows[0] as Record<string, unknown>)
     await client.query('COMMIT')
   } catch (err) {
