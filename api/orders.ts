@@ -262,21 +262,30 @@ function canTransitionUnchecked(rawStatus: string, target: string): boolean {
   return rawStatus.trim().toLowerCase() === 'processing' && target === 'packed'
 }
 
-/** UUID for order lookup when order_code is not available (legacy orders). */
-const ORDER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+/** UUID for order lookup when order_code is not available (legacy orders).
+ *  Matches RFC 4122 UUIDs (version 1, 3, 4, 5). */
+const ORDER_ID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
+
+/** Legacy orders might have UUIDs starting with any hex digit (not just version 1-5).
+ *  This looser pattern matches any 8-4-4-4-12 hex format. */
+const UUID_LOOSE_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
 /** Normalises the order code to the canonical `#FL-YYYY-NNNNNN` format.
  *  Also accepts raw order IDs (UUIDs) for legacy order lookup.
  *  Returns null if the input doesn't match any known format.
  */
 function normalizeOrderCode(raw: string): string | null {
-  let code = (raw || '').trim().toUpperCase().replace(/\s+/g, '')
+  /* First, try to match as UUID (case-insensitive, before upper-casing) */
+  const trimmed = (raw || '').trim()
+  if (trimmed) {
+    if (ORDER_ID_RE.test(trimmed) || UUID_LOOSE_RE.test(trimmed)) return trimmed
+  }
+  /* Then check for new-style order codes */
+  let code = trimmed.toUpperCase().replace(/\s+/g, '')
   if (!code) return null
   if (!code.startsWith('#')) code = `#${code}`
   /* New-style order codes: #FL-YYYY-NNNNNN */
   if (/^#FL-\d{4}-\d{6}$/.test(code)) return code
-  /* Legacy UUID order IDs: accept without # prefix */
-  if (ORDER_ID_RE.test(code.replace(/^#/, ''))) return code.replace(/^#/, '')
   return null
 }
 
