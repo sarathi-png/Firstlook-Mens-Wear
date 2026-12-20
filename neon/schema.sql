@@ -9,21 +9,24 @@ create extension if not exists "pgcrypto";
 -- ------------------------------------------------------------
 -- Profiles (customer accounts — standalone, no Supabase Auth)
 -- ------------------------------------------------------------
-create table public.profiles (
+create table if not exists public.profiles (
   id uuid default gen_random_uuid() primary key,
   email text unique not null,
   full_name text,
   phone text,
   role text default 'customer' check (role in ('customer','admin')),
   avatar_url text,
+  password_hash text,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
+alter table public.profiles add column if not exists password_hash text;
+
 -- ------------------------------------------------------------
 -- Categories
 -- ------------------------------------------------------------
-create table public.categories (
+create table if not exists public.categories (
   id uuid default gen_random_uuid() primary key,
   name text not null,
   slug text unique not null,
@@ -37,7 +40,7 @@ create table public.categories (
 -- ------------------------------------------------------------
 -- Products
 -- ------------------------------------------------------------
-create table public.products (
+create table if not exists public.products (
   id uuid default gen_random_uuid() primary key,
   sku text unique not null,
   name text not null,
@@ -67,7 +70,7 @@ create table public.products (
 -- ------------------------------------------------------------
 -- Product variants (size/stock per SKU variant)
 -- ------------------------------------------------------------
-create table public.product_variants (
+create table if not exists public.product_variants (
   id uuid default gen_random_uuid() primary key,
   product_id uuid references public.products(id) on delete cascade,
   size text not null,
@@ -80,7 +83,7 @@ create table public.product_variants (
 -- ------------------------------------------------------------
 -- Orders
 -- ------------------------------------------------------------
-create table public.orders (
+create table if not exists public.orders (
   id uuid default gen_random_uuid() primary key,
   order_code text unique not null,
   user_id uuid references public.profiles(id),
@@ -101,14 +104,19 @@ create table public.orders (
   total numeric not null,
   coupon_code text,
   status text default 'confirmed' check (status in ('confirmed','processing','shipped','delivered','cancelled','refunded')),
+  idempotency_key text,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
+alter table public.orders add column if not exists idempotency_key text;
+create unique index if not exists orders_idempotency_key_uidx
+  on public.orders (idempotency_key) where idempotency_key is not null;
+
 -- ------------------------------------------------------------
 -- Order items
 -- ------------------------------------------------------------
-create table public.order_items (
+create table if not exists public.order_items (
   id uuid default gen_random_uuid() primary key,
   order_id uuid references public.orders(id) on delete cascade,
   product_id uuid references public.products(id),
@@ -124,12 +132,13 @@ create table public.order_items (
 -- ------------------------------------------------------------
 -- Coupons
 -- ------------------------------------------------------------
-create table public.coupons (
+create table if not exists public.coupons (
   id uuid default gen_random_uuid() primary key,
   code text unique not null,
   discount_type text check (discount_type in ('percent','fixed')),
   discount_value numeric not null,
   min_order numeric default 0,
+  max_discount numeric,
   max_uses int,
   used_count int default 0,
   expires_at timestamptz,
@@ -142,6 +151,7 @@ create table public.coupons (
 );
 
 -- Upgrade an existing coupons table (safe to run on older databases)
+alter table public.coupons add column if not exists max_discount numeric;
 alter table public.coupons add column if not exists eligibility text default 'general';
 alter table public.coupons add column if not exists min_items int default 0;
 alter table public.coupons add column if not exists rule_options text[] default '{}';
@@ -150,7 +160,7 @@ alter table public.coupons add column if not exists custom_rule text;
 -- ------------------------------------------------------------
 -- Inquiries (contact form)
 -- ------------------------------------------------------------
-create table public.inquiries (
+create table if not exists public.inquiries (
   id uuid default gen_random_uuid() primary key,
   name text not null,
   phone text not null,
@@ -163,7 +173,7 @@ create table public.inquiries (
 -- ------------------------------------------------------------
 -- Analytics events (self-hosted, no external provider needed)
 -- ------------------------------------------------------------
-create table public.analytics_events (
+create table if not exists public.analytics_events (
   id uuid default gen_random_uuid() primary key,
   event text not null,
   path text not null,
@@ -204,7 +214,7 @@ create table if not exists public.notifications (
 -- ------------------------------------------------------------
 -- Admin audit log
 -- ------------------------------------------------------------
-create table public.audit_logs (
+create table if not exists public.audit_logs (
   id uuid default gen_random_uuid() primary key,
   actor_id uuid references public.profiles(id),
   action text not null,
@@ -213,6 +223,26 @@ create table public.audit_logs (
   metadata jsonb default '{}',
   created_at timestamptz default now()
 );
+
+-- ------------------------------------------------------------
+-- Password reset OTPs (created lazily by the API as well)
+-- ------------------------------------------------------------
+create table if not exists public.password_reset_otps (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  channel text not null check (channel in ('email', 'sms')),
+  destination text not null,
+  otp_hash text not null,
+  expires_at timestamptz not null,
+  attempts int not null default 0,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists password_reset_otps_user_idx
+  on public.password_reset_otps (user_id, created_at desc);
+create index if not exists order_items_order_id_idx on public.order_items (order_id);
+create index if not exists orders_email_lower_idx on public.orders (lower(email));
 
 -- =============================================================================
 -- HELPER: update updated_at via trigger
@@ -232,7 +262,13 @@ begin
     select tablename from pg_tables where schemaname='public'
       and tablename in ('profiles','categories','products','product_variants','orders','order_items','coupons','inquiries','audit_logs')
   ) loop
-    execute format('create trigger set_updated_at_%I before update on public.%I for each row execute function public.set_updated_at()', tbl, tbl);
+    execute format('drop trigger if exists set_updated_at_%I on public.%I', tbl, tbl);
+    if exists (
+      select 1 from information_schema.columns
+      where table_schema='public' and table_name=tbl and column_name='updated_at'
+    ) then
+      execute format('create trigger set_updated_at_%I before update on public.%I for each row execute function public.set_updated_at()', tbl, tbl);
+    end if;
   end loop;
 end $$;
 
