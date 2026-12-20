@@ -975,9 +975,10 @@ async function updateOrderStatusNeon(
       setTimestamp('cancelled_at')
     }
 
-    params.push(current.id)
+    /* $1 is the order id (params[0]). Every placeholder must be referenced:
+     * Postgres rejects an unused $n with "could not determine data type of parameter". */
     await client.query(
-      `UPDATE public.orders SET ${sets.join(', ')} WHERE id = $${params.length}`,
+      `UPDATE public.orders SET ${sets.join(', ')} WHERE id = $1`,
       params
     )
 
