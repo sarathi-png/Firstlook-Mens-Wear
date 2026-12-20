@@ -158,10 +158,18 @@ export const AdminLoginSchema = z.object({
 })
 
 export const RegisterSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
-  full_name: z.string().min(1).optional(),
-  phone: z.string().optional()
+  email: z.string().trim().email('Enter a valid email address'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+  full_name: z.string().trim().min(1, 'Enter your full name').max(120).optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(32)
+    .optional()
+    .refine(
+      (v) => v === undefined || v === '' || /^\+?[0-9][0-9\s()-]{5,19}$/.test(v),
+      'Enter a valid mobile number'
+    )
 })
 
 export const RequestOtpSchema = z.object({

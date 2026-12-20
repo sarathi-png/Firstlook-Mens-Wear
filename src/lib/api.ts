@@ -25,6 +25,17 @@ async function request(
   return res
 }
 
+/** Builds a readable message from an API error payload, including field-level details. */
+function apiError(data: { error?: unknown; details?: unknown }, fallback: string): string {
+  const base = typeof data.error === 'string' && data.error.trim() ? data.error : fallback
+  const details = Array.isArray(data.details)
+    ? data.details.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+    : []
+  if (!details.length) return base
+  const cleaned = details.map((d) => d.replace(/^[A-Za-z0-9_]+:\s*/, ''))
+  return `${base}: ${cleaned.join(', ')}`
+}
+
 export interface Product {
   id: string
   sku: string
@@ -204,7 +215,7 @@ export async function adminLogin(
       throw new Error('Invalid admin email or password')
     }
     const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Authentication failed')
+    if (!res.ok) throw new Error(apiError(data, 'Authentication failed'))
     setAuthToken(data.token)
     return data
   } catch (err) {
@@ -231,7 +242,7 @@ export async function customerRegister(payload: {
     body: JSON.stringify({ action: 'register', ...payload })
   })
   const data = await res.json()
-  if (!res.ok) throw new Error(data.error || 'Registration failed')
+  if (!res.ok) throw new Error(apiError(data, 'Registration failed'))
   setAuthToken(data.token)
   return data
 }
@@ -245,7 +256,7 @@ export async function customerLogin(payload: {
     body: JSON.stringify({ action: 'login', ...payload })
   })
   const data = await res.json()
-  if (!res.ok) throw new Error(data.error || 'Login failed')
+  if (!res.ok) throw new Error(apiError(data, 'Login failed'))
   setAuthToken(data.token)
   return data
 }
@@ -288,7 +299,7 @@ export async function requestPasswordResetOtp(identifier: string): Promise<Reque
     body: JSON.stringify({ action: 'request_otp', identifier })
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || 'Could not send OTP. Please try again.')
+  if (!res.ok) throw new Error(apiError(data, 'Could not send OTP. Please try again.'))
   return data as RequestOtpResponse
 }
 
@@ -303,7 +314,7 @@ export async function resetPasswordWithOtp(payload: {
     body: JSON.stringify({ action: 'reset_password', ...payload })
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || 'Could not reset password. Please try again.')
+  if (!res.ok) throw new Error(apiError(data, 'Could not reset password. Please try again.'))
   return data
 }
 

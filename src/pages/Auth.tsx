@@ -58,24 +58,63 @@ export default function Auth() {
     }
   }, [isAuthenticated, isAdmin, mode, forgot, navigate])
 
+  const phoneLimits = country.minLength && country.maxLength
+    ? { min: country.minLength, max: country.maxLength }
+    : { min: 10, max: 15 }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
     setSuccess(null)
+
+    const cleanEmail = email.trim()
+    if (!cleanEmail) {
+      setError('Enter your email address')
+      return
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Enter a valid email address')
+      return
+    }
+
+    const phoneDigits = phone.replace(/\D/g, '')
+    if (
+      mode === 'customer' &&
+      tab === 'signup' &&
+      phoneDigits &&
+      (phoneDigits.length < phoneLimits.min || phoneDigits.length > phoneLimits.max)
+    ) {
+      setError(
+        phoneLimits.min === phoneLimits.max
+          ? `Enter a ${phoneLimits.min}-digit mobile number for ${country.name}`
+          : `Enter a ${phoneLimits.min}–${phoneLimits.max} digit mobile number for ${country.name}`
+      )
+      return
+    }
+
+    if (!password) {
+      setError('Enter your password')
+      return
+    }
+    if (mode === 'customer' && tab === 'signup' && password.length < 8) {
+      setError('Password must be at least 8 characters')
+      return
+    }
+
     setLoading(true)
     try {
       if (mode === 'admin') {
-        await adminLogin(email, password)
+        await adminLogin(cleanEmail, password)
         navigate('/admin', { replace: true })
       } else if (tab === 'signin') {
-        await login(email, password, false)
+        await login(cleanEmail, password, false)
         navigate('/account', { replace: true })
       } else {
         await register({
-          email,
+          email: cleanEmail.toLowerCase(),
           password,
-          full_name: fullName || undefined,
-          phone: phone ? `${country.dialCode} ${phone}` : undefined
+          full_name: fullName.trim() || undefined,
+          phone: phoneDigits ? `${country.dialCode} ${phoneDigits}` : undefined
         })
         setSuccess('Account created successfully')
         showToast('Account created successfully', 'Welcome to First Look')
@@ -87,10 +126,6 @@ export default function Auth() {
       setLoading(false)
     }
   }
-
-  const phoneLimits = country.minLength && country.maxLength
-    ? { min: country.minLength, max: country.maxLength }
-    : { min: 10, max: 15 }
 
   const openForgot = () => {
     setForgot(true)
@@ -413,24 +448,29 @@ export default function Auth() {
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {mode === 'admin' || tab === 'signin' ? (
-                  <div>
-                    <label htmlFor="auth-email" className="text-[12px] font-semibold text-slate-600 block">
-                      Email address
-                    </label>
-                    <input
-                      id="auth-email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      type="email"
-                      required
-                      autoComplete="email"
-                      placeholder={mode === 'admin' ? 'admin@firstlook.in' : 'you@example.com'}
-                      className={inputBase}
-                    />
-                  </div>
-                ) : (
+              <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                <div>
+                  <label htmlFor="auth-email" className="text-[12px] font-semibold text-slate-600 block">
+                    Email address
+                  </label>
+                  <input
+                    id="auth-email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder={mode === 'admin' ? 'admin@firstlook.in' : 'you@example.com'}
+                    className={inputBase}
+                  />
+                  {mode !== 'admin' && tab === 'signup' && (
+                    <p className="text-[11px] text-slate-400 mt-1.5">
+                      You will use this email to sign in and receive order updates.
+                    </p>
+                  )}
+                </div>
+
+                {mode !== 'admin' && tab === 'signup' && (
                   <>
                     <div>
                       <label htmlFor="auth-full-name" className="text-[12px] font-semibold text-slate-600 block">
@@ -482,7 +522,6 @@ export default function Auth() {
                             autoComplete="tel-national"
                             inputMode="tel"
                             maxLength={phoneLimits.max}
-                            minLength={phoneLimits.min}
                             placeholder={`${phoneLimits.min} digits`}
                             className="flex-1 min-w-0 w-full px-3 py-3 text-sm text-slate-900 outline-none border-0 bg-transparent placeholder:text-slate-400"
                           />
