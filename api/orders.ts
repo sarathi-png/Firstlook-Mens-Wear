@@ -262,11 +262,22 @@ function canTransitionUnchecked(rawStatus: string, target: string): boolean {
   return rawStatus.trim().toLowerCase() === 'processing' && target === 'packed'
 }
 
+/** UUID for order lookup when order_code is not available (legacy orders). */
+const ORDER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** Normalises the order code to the canonical `#FL-YYYY-NNNNNN` format.
+ *  Also accepts raw order IDs (UUIDs) for legacy order lookup.
+ *  Returns null if the input doesn't match any known format.
+ */
 function normalizeOrderCode(raw: string): string | null {
   let code = (raw || '').trim().toUpperCase().replace(/\s+/g, '')
   if (!code) return null
   if (!code.startsWith('#')) code = `#${code}`
-  return /^#FL-\d{4}-\d{6}$/.test(code) ? code : null
+  /* New-style order codes: #FL-YYYY-NNNNNN */
+  if (/^#FL-\d{4}-\d{6}$/.test(code)) return code
+  /* Legacy UUID order IDs: accept without # prefix */
+  if (ORDER_ID_RE.test(code.replace(/^#/, ''))) return code.replace(/^#/, '')
+  return null
 }
 
 let orderTrackingSchemaReady: Promise<void> | null = null
@@ -900,9 +911,14 @@ async function updateOrderStatusNeon(
   let notificationDraft: NotificationRecord | null = null
   try {
     await client.query('BEGIN')
+    /* Check if it's a legacy UUID order (without #FL- prefix). */
+    const isUuidOrder = ORDER_ID_RE.test(orderCode) && !orderCode.startsWith('#')
     const currentRes = await client.query(
-      `SELECT id, order_code, customer_name, email, phone, total, status
-       FROM public.orders WHERE order_code = $1 FOR UPDATE`,
+      isUuidOrder
+        ? `SELECT id, order_code, customer_name, email, phone, total, status
+           FROM public.orders WHERE id = $1::uuid FOR UPDATE`
+        : `SELECT id, order_code, customer_name, email, phone, total, status
+           FROM public.orders WHERE order_code = $1 FOR UPDATE`,
       [orderCode]
     )
     const current = currentRes.rows[0] as
