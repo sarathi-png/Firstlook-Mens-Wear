@@ -29,6 +29,13 @@ import {
 
 const neonConfigured = () => Boolean(pool)
 
+function parseOrderDateParam(raw: string | null): { value: Date | null; invalid: boolean } {
+  if (!raw) return { value: null, invalid: false }
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) return { value: null, invalid: true }
+  return { value: parsed, invalid: false }
+}
+
 /* In-memory fallback store (used when Neon is not configured).
    In production, replace with Neon queries using the pool in api/_db.ts. */
 const orders: Array<{
@@ -77,10 +84,20 @@ export default async function handler(
     const isAdmin = decoded.role === 'admin'
     const email = String(decoded.email || '').toLowerCase()
     const url = new URL(req.url || '/', 'http://localhost')
-    const limit = Math.min(
-      parseInt(url.searchParams.get('limit') || req.headers['x-limit']?.toString() || '50', 10) || 50,
-      100
-    )
+    const rawLimit =
+      parseInt(url.searchParams.get('limit') || req.headers['x-limit']?.toString() || '50', 10) || 50
+    /* Admins can pull larger date-bounded sets for the sales report export. */
+    const limit = Math.min(Math.max(1, rawLimit), isAdmin ? 5000 : 100)
+    const fromParam = parseOrderDateParam(url.searchParams.get('from'))
+    const toParam = parseOrderDateParam(url.searchParams.get('to'))
+    if (fromParam.invalid || toParam.invalid) {
+      sendJson(res, 400, { error: 'Invalid date filter. Use an ISO date/time value.' })
+      return
+    }
+    if (fromParam.value && toParam.value && fromParam.value.getTime() >= toParam.value.getTime()) {
+      sendJson(res, 400, { error: '"from" must be earlier than "to"' })
+      return
+    }
 
     if (neonConfigured()) {
       try {
@@ -104,20 +121,29 @@ export default async function handler(
           FROM public.orders o
           LEFT JOIN public.order_items oi ON oi.order_id = o.id
         `
-        const dbRes = isAdmin
-          ? await query(
-              `${selectSql}
-               GROUP BY o.id
-               ORDER BY o.created_at DESC LIMIT $1`,
-              [limit]
-            )
-          : await query(
-              `${selectSql}
-               WHERE lower(o.email) = $1
-               GROUP BY o.id
-               ORDER BY o.created_at DESC LIMIT $2`,
-              [email, limit]
-            )
+        const conditions: string[] = []
+        const params: unknown[] = []
+        if (!isAdmin) {
+          params.push(email)
+          conditions.push(`lower(o.email) = $${params.length}`)
+        }
+        if (fromParam.value) {
+          params.push(fromParam.value.toISOString())
+          conditions.push(`o.created_at >= $${params.length}`)
+        }
+        if (toParam.value) {
+          params.push(toParam.value.toISOString())
+          conditions.push(`o.created_at < $${params.length}`)
+        }
+        params.push(limit)
+        const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+        const dbRes = await query(
+          `${selectSql}
+           ${whereSql}
+           GROUP BY o.id
+           ORDER BY o.created_at DESC LIMIT $${params.length}`,
+          params
+        )
         const orders = (dbRes.rows as Array<Record<string, unknown>>).map((row) => ({
           id: row.order_code,
           orderCode: row.order_code,
@@ -154,28 +180,36 @@ export default async function handler(
       }
     }
 
-    const memoryOrders = (isAdmin
-      ? orders
-      : orders.filter((o) => (o.email || '').toLowerCase() === email)
-    ).slice(0, limit).map((o) => ({
-      id: o.order_code,
-      orderCode: o.order_code,
-      customerName: o.customerName,
-      phone: o.phone,
-      email: o.email,
-      address: o.address,
-      city: o.city,
-      pinCode: o.pinCode,
-      paymentMethod: o.paymentMethod,
-      subtotal: o.subtotal,
-      discount: o.discount,
-      delivery: o.delivery,
-      total: o.total,
-      coupon: o.coupon,
-      status: o.status,
-      createdAt: o.createdAt,
-      items: o.items
-    }))
+    const fromMs = fromParam.value ? fromParam.value.getTime() : null
+    const toMs = toParam.value ? toParam.value.getTime() : null
+    const memoryOrders = orders
+      .filter((o) => {
+        if (!isAdmin && (o.email || '').toLowerCase() !== email) return false
+        const created = new Date(o.createdAt).getTime()
+        if (fromMs != null && !(created >= fromMs)) return false
+        if (toMs != null && !(created < toMs)) return false
+        return true
+      })
+      .slice(0, limit)
+      .map((o) => ({
+        id: o.order_code,
+        orderCode: o.order_code,
+        customerName: o.customerName,
+        phone: o.phone,
+        email: o.email,
+        address: o.address,
+        city: o.city,
+        pinCode: o.pinCode,
+        paymentMethod: o.paymentMethod,
+        subtotal: o.subtotal,
+        discount: o.discount,
+        delivery: o.delivery,
+        total: o.total,
+        coupon: o.coupon,
+        status: o.status,
+        createdAt: o.createdAt,
+        items: o.items
+      }))
     sendJson(res, 200, { orders: memoryOrders, storage: 'memory' })
     return
   }

@@ -420,9 +420,20 @@ export async function submitOrder(
 }
 
 export async function fetchOrders({
-  limit = 50
-}: { limit?: number } = {}): Promise<{ orders: OrderRecord[]; storage: string }> {
-  const res = await request(`/api/orders?limit=${limit}`, { headers: authHeaders() })
+  limit = 50,
+  from,
+  to
+}: {
+  limit?: number
+  /** Inclusive ISO start (used by admin sales reports). */
+  from?: string
+  /** Exclusive ISO end (used by admin sales reports). */
+  to?: string
+} = {}): Promise<{ orders: OrderRecord[]; storage: string }> {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  if (from) qs.set('from', from)
+  if (to) qs.set('to', to)
+  const res = await request(`/api/orders?${qs.toString()}`, { headers: authHeaders() })
   if (res.status === 404) {
     return { orders: [], storage: 'memory' }
   }

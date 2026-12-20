@@ -65,6 +65,30 @@ import {
   saveStoreDelivery,
   type StoreContact
 } from '@/lib/storeSettings'
+import {
+  DEFAULT_INVENTORY_FILTER,
+  INVENTORY_STATUS_OPTIONS,
+  downloadInventoryExport,
+  filterInventory,
+  inventoryCategories,
+  inventoryStatus,
+  inventoryStatusLabel,
+  type InventoryExportFormat,
+  type InventoryStatusFilter
+} from '@/lib/inventoryReport'
+import {
+  buildSalesReport,
+  currentMonthValue,
+  currentWeekValue,
+  defaultCustomRange,
+  downloadSalesReport,
+  resolveSalesRange,
+  weekOptions,
+  type SalesExportFormat,
+  type SalesPeriod,
+  type SalesRange,
+  type SalesReport
+} from '@/lib/salesReport'
 import { getBrandLogoUrl, setBrandLogoUrl } from '@/lib/brand'
 import { useBrandLogo } from '@/hooks/useBrandLogo'
 import { useDialog } from '@/contexts/DialogContext'
@@ -112,7 +136,8 @@ import {
   Play,
   Truck,
   Mail,
-  Phone
+  Phone,
+  Download
 } from 'lucide-react'
 
 type AdminView =
@@ -1249,10 +1274,17 @@ function AdminAddProduct({
 /* ---------------------------------------------------------------- Inventory */
 
 function AdminInventory() {
+  const toast = useToast()
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [updatingId, setUpdatingId] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<InventoryStatusFilter>(
+    DEFAULT_INVENTORY_FILTER.status
+  )
+  const [categoryFilter, setCategoryFilter] = useState(DEFAULT_INVENTORY_FILTER.category)
+  const [search, setSearch] = useState(DEFAULT_INVENTORY_FILTER.search)
+  const [exportFormat, setExportFormat] = useState<InventoryExportFormat>('csv')
 
   useEffect(() => {
     let mounted = true
@@ -1292,6 +1324,41 @@ function AdminInventory() {
   const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 5)
   const outOfStock = products.filter((p) => p.stock === 0)
 
+  const categories = useMemo(() => inventoryCategories(products), [products])
+  const filter = useMemo(
+    () => ({ status: statusFilter, category: categoryFilter, search }),
+    [statusFilter, categoryFilter, search]
+  )
+  const filteredProducts = useMemo(
+    () => filterInventory(products, filter),
+    [products, filter]
+  )
+  const filtersActive =
+    statusFilter !== 'all' || categoryFilter !== 'all' || search.trim().length > 0
+
+  const resetFilters = () => {
+    setStatusFilter(DEFAULT_INVENTORY_FILTER.status)
+    setCategoryFilter(DEFAULT_INVENTORY_FILTER.category)
+    setSearch(DEFAULT_INVENTORY_FILTER.search)
+  }
+
+  const handleExport = () => {
+    if (filteredProducts.length === 0) {
+      toast.warning('Nothing to export', 'No inventory rows match the selected criteria.')
+      return
+    }
+    const filename = downloadInventoryExport(
+      filteredProducts,
+      filter,
+      exportFormat,
+      new Date()
+    )
+    toast.success(
+      'Inventory exported',
+      `${filteredProducts.length} product${filteredProducts.length === 1 ? '' : 's'} saved as ${filename}`
+    )
+  }
+
   return (
     <div>
       <h1 className="bebas text-[24px] tracking-wide">INVENTORY MANAGEMENT</h1>
@@ -1315,7 +1382,106 @@ function AdminInventory() {
           <div className="text-xl font-bold text-red-400">{outOfStock.length} SKUs</div>
         </div>
       </div>
+
+      <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex-1 min-w-[180px]">
+            <label htmlFor="inventory-search" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Search products
+            </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1A1]" />
+              <input
+                id="inventory-search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name, SKU, colour, size or category"
+                className="w-full bg-[#141414] border border-[#292929] pl-8 pr-3 py-2 text-xs outline-none focus:border-[#C6A66B]"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="inventory-status" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Stock criterion
+            </label>
+            <select
+              id="inventory-status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as InventoryStatusFilter)}
+              className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+            >
+              {INVENTORY_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="inventory-category" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Category
+            </label>
+            <select
+              id="inventory-category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+            >
+              <option value="all">All categories</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="inventory-format" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Export format
+            </label>
+            <select
+              id="inventory-format"
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as InventoryExportFormat)}
+              className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+            >
+              <option value="csv">CSV (Excel)</option>
+              <option value="json">JSON</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={filteredProducts.length === 0}
+            className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-40 inline-flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" /> Export {filteredProducts.length} row
+            {filteredProducts.length === 1 ? '' : 's'}
+          </button>
+          {filtersActive && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="border border-[#292929] px-3 py-2 text-xs text-[#A1A1A1] hover:text-white"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        <p className="text-[10.5px] text-[#A1A1A1]/70 mt-2">
+          Exports include exactly the rows matching the selected criteria and format — stock status,
+          category and search. CSV opens directly in Excel / Google Sheets.
+        </p>
+      </div>
+
       <div className="bg-[#0F0F0F] border border-[#1C1C1C] mt-4 overflow-x-auto">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-[#1C1C1C] text-[10.5px] text-[#A1A1A1]">
+          <span>
+            Showing {filteredProducts.length} of {products.length} product
+            {products.length === 1 ? '' : 's'}
+          </span>
+          {filtersActive && <span>Criteria active</span>}
+        </div>
         <table className="w-full text-xs min-w-[720px]">
           <thead className="bg-[#141414] text-[#A1A1A1]">
             <tr>
@@ -1340,13 +1506,27 @@ function AdminInventory() {
                   No products in the catalogue.
                 </td>
               </tr>
+            ) : filteredProducts.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-[#A1A1A1]">
+                  No products match the selected criteria.{' '}
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="text-[#C6A66B] underline hover:text-[#E4C284]"
+                  >
+                    Reset filters
+                  </button>
+                </td>
+              </tr>
             ) : (
-              products.map((p) => {
-                const status = p.stock === 0 ? 'Out of Stock' : p.stock <= 5 ? 'Low' : 'Healthy'
+              filteredProducts.map((p) => {
+                const stockState = inventoryStatus(p.stock)
+                const status = inventoryStatusLabel(stockState)
                 const badge =
-                  p.stock === 0
+                  stockState === 'out'
                     ? 'bg-red-500/20 text-red-400'
-                    : p.stock <= 5
+                    : stockState === 'low'
                       ? 'bg-amber-500/20 text-amber-400'
                       : 'bg-emerald-500/20 text-emerald-400'
                 return (
@@ -3500,11 +3680,31 @@ function AdminDeliveryCharges() {
   )
 }
 
+const SALES_REPORT_ORDER_LIMIT = 5000
+const SALES_REPORT_PREVIEW_ROWS = 25
+
 function AdminAnalytics() {
+  const toast = useToast()
   const [stats, setStats] = useState<AnalyticsStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('7d')
   const [error, setError] = useState<string | null>(null)
+
+  const weekChoices = useMemo(() => weekOptions(new Date()), [])
+  const initialCustom = useMemo(() => defaultCustomRange(), [])
+  const [period, setPeriod] = useState<SalesPeriod>('monthly')
+  const [weekStart, setWeekStart] = useState(() => weekChoices[0]?.value ?? currentWeekValue())
+  const [month, setMonth] = useState(() => currentMonthValue())
+  const [customFrom, setCustomFrom] = useState(initialCustom.from)
+  const [customTo, setCustomTo] = useState(initialCustom.to)
+  const [exportFormat, setExportFormat] = useState<SalesExportFormat>('csv')
+  const [reportState, setReportState] = useState<{
+    key: string | null
+    report: SalesReport | null
+    error: string | null
+    capped: boolean
+  }>({ key: null, report: null, error: null, capped: false })
+  const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => {
     let mounted = true
@@ -3523,6 +3723,89 @@ function AdminAnalytics() {
     }
   }, [range])
 
+  const resolved = useMemo(() => {
+    try {
+      return {
+        range: resolveSalesRange({
+          period,
+          weekStart: weekStart || undefined,
+          month: month || undefined,
+          from: customFrom || undefined,
+          to: customTo || undefined
+        }),
+        error: null as string | null
+      }
+    } catch (err) {
+      return {
+        range: null as SalesRange | null,
+        error: err instanceof Error ? err.message : 'Choose a valid date range'
+      }
+    }
+  }, [period, weekStart, month, customFrom, customTo])
+
+  const activeRange = resolved.range
+  /* Tag each result with the range + refresh it belongs to, so switching
+     periods never shows stale totals and invalid dates never refetch. */
+  const activeKey = activeRange ? `${activeRange.key}|${refreshKey}` : null
+  const reportReady = activeKey != null && reportState.key === activeKey
+  const report = reportReady ? reportState.report : null
+  const reportError = reportReady ? reportState.error : null
+  const reportCapped = reportReady ? reportState.capped : false
+  const reportLoading = activeKey != null && !reportReady
+
+  useEffect(() => {
+    if (!activeRange) return
+    const key = `${activeRange.key}|${refreshKey}`
+    let mounted = true
+    ;(async () => {
+      try {
+        const data = await fetchOrders({
+          limit: SALES_REPORT_ORDER_LIMIT,
+          from: activeRange.from.toISOString(),
+          to: activeRange.to.toISOString()
+        })
+        if (!mounted) return
+        setReportState({
+          key,
+          report: buildSalesReport(data.orders, activeRange),
+          error: null,
+          capped: data.orders.length >= SALES_REPORT_ORDER_LIMIT
+        })
+      } catch (err) {
+        if (mounted) {
+          setReportState({
+            key,
+            report: null,
+            error: err instanceof Error ? err.message : 'Failed to load sales report',
+            capped: false
+          })
+        }
+      }
+    })()
+    return () => {
+      mounted = false
+    }
+  }, [activeRange, refreshKey])
+
+  const handleExportReport = () => {
+    if (!report) {
+      toast.warning('Report not ready', resolved.error ?? reportError ?? 'Choose a valid period first.')
+      return
+    }
+    if (report.orders.length === 0) {
+      toast.warning(
+        'No orders in this period',
+        'Nothing was ordered between the selected dates, so there is no sales data to export.'
+      )
+      return
+    }
+    const filename = downloadSalesReport(report, exportFormat, new Date())
+    toast.success(
+      'Sales report exported',
+      `${report.orders.length} order${report.orders.length === 1 ? '' : 's'} (${report.range.label}) saved as ${filename}`
+    )
+  }
+
   if (loading) {
     return (
       <div>
@@ -3531,6 +3814,9 @@ function AdminAnalytics() {
       </div>
     )
   }
+
+  const summary = report?.summary
+  const previewOrders = report ? report.orders.slice(0, SALES_REPORT_PREVIEW_ROWS) : []
 
   return (
     <div>
@@ -3609,6 +3895,294 @@ function AdminAnalytics() {
           </div>
         )}
       </div>
+
+      <section className="bg-[#0F0F0F] border border-[#1C1C1C] p-5 rounded-lg mt-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold">Sales Report</h2>
+            <p className="text-[11px] text-[#A1A1A1] mt-1">
+              Order and revenue breakdown by week, month, or custom dates. Exports follow the selected period and format.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRefreshKey((k) => k + 1)}
+            disabled={reportLoading || !resolved.range}
+            className="border border-[#292929] bg-[#141414] px-3 py-2 text-xs text-[#A1A1A1] hover:text-white hover:border-white/30 disabled:opacity-40 inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${reportLoading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3 mt-4">
+          <div>
+            <div className="text-[10px] text-[#A1A1A1] mb-1">Report period</div>
+            <div
+              className="inline-flex rounded border border-[#292929] overflow-hidden"
+              role="group"
+              aria-label="Sales report period"
+            >
+              {(['weekly', 'monthly', 'custom'] as SalesPeriod[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPeriod(p)}
+                  aria-pressed={period === p}
+                  className={`px-3 py-2 text-xs transition-colors ${
+                    period === p
+                      ? 'bg-[#C6A66B] text-black font-semibold'
+                      : 'bg-[#141414] text-[#A1A1A1] hover:text-white'
+                  }`}
+                >
+                  {p === 'weekly' ? 'Weekly' : p === 'monthly' ? 'Monthly' : 'Custom dates'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {period === 'weekly' && (
+            <div>
+              <label htmlFor="sales-week" className="text-[10px] text-[#A1A1A1] block mb-1">
+                Week (Mon – Sun)
+              </label>
+              <select
+                id="sales-week"
+                value={weekStart}
+                onChange={(e) => setWeekStart(e.target.value)}
+                className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+              >
+                {weekChoices.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {period === 'monthly' && (
+            <div>
+              <label htmlFor="sales-month" className="text-[10px] text-[#A1A1A1] block mb-1">
+                Month
+              </label>
+              <input
+                id="sales-month"
+                type="month"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+                className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+              />
+            </div>
+          )}
+
+          {period === 'custom' && (
+            <>
+              <div>
+                <label htmlFor="sales-from" className="text-[10px] text-[#A1A1A1] block mb-1">
+                  From date
+                </label>
+                <input
+                  id="sales-from"
+                  type="date"
+                  value={customFrom}
+                  max={customTo || undefined}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="sales-to" className="text-[10px] text-[#A1A1A1] block mb-1">
+                  To date (inclusive)
+                </label>
+                <input
+                  id="sales-to"
+                  type="date"
+                  value={customTo}
+                  min={customFrom || undefined}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+                />
+              </div>
+            </>
+          )}
+
+          <div>
+            <label htmlFor="sales-format" className="text-[10px] text-[#A1A1A1] block mb-1">
+              Export format
+            </label>
+            <select
+              id="sales-format"
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as SalesExportFormat)}
+              className="bg-[#141414] border border-[#292929] px-3 py-2 text-xs outline-none focus:border-[#C6A66B] text-white"
+            >
+              <option value="csv">CSV (Excel)</option>
+              <option value="json">JSON</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportReport}
+            disabled={!report || reportLoading || report.orders.length === 0}
+            className="bg-[#C6A66B] text-black px-4 py-2 text-xs font-semibold hover:bg-[#E4C284] disabled:opacity-40 inline-flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" /> Export report
+          </button>
+        </div>
+
+        {(resolved.error || reportError) && (
+          <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3 py-2 rounded">
+            {resolved.error ?? reportError}
+          </div>
+        )}
+
+        {reportLoading ? (
+          <div className="text-center text-xs text-[#A1A1A1] py-8">Loading sales report…</div>
+        ) : report && summary ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-4">
+              <div className="text-xs text-white font-medium">{report.range.label}</div>
+              <div className="text-[10.5px] text-[#A1A1A1]">
+                {report.range.startDate} → {report.range.endDate} · {report.orders.length} order
+                {report.orders.length === 1 ? '' : 's'} in range
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Orders</div>
+                <div className="text-lg font-bold mt-0.5">{summary.orderCount}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Units sold</div>
+                <div className="text-lg font-bold mt-0.5">{summary.itemCount}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Gross sales</div>
+                <div className="text-lg font-bold mt-0.5">{formatINR(summary.grossSales)}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Discounts</div>
+                <div className="text-lg font-bold mt-0.5">{formatINR(summary.totalDiscounts)}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Delivery collected</div>
+                <div className="text-lg font-bold mt-0.5">{formatINR(summary.deliveryCollected)}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Net revenue</div>
+                <div className="text-lg font-bold mt-0.5 text-[#C6A66B]">{formatINR(summary.netRevenue)}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Avg order value</div>
+                <div className="text-lg font-bold mt-0.5">{formatINR(summary.averageOrderValue)}</div>
+              </div>
+              <div className="bg-[#141414] border border-[#1C1C1C] rounded p-3">
+                <div className="text-[10px] text-[#A1A1A1] uppercase tracking-[0.12em]">Cancelled / refunded</div>
+                <div className="text-lg font-bold mt-0.5">
+                  {summary.cancelledCount}
+                  {summary.cancelledCount > 0 && (
+                    <span className="text-[11px] font-normal text-[#A1A1A1] ml-1.5">
+                      ({formatINR(summary.cancelledValue)})
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {summary.cancelledCount > 0 && (
+              <p className="text-[10.5px] text-[#A1A1A1] mt-2">
+                Cancelled and refunded orders are listed below for reference but excluded from the totals.
+              </p>
+            )}
+            {reportCapped && (
+              <p className="text-[10.5px] text-amber-400 mt-1">
+                Only the latest {SALES_REPORT_ORDER_LIMIT.toLocaleString('en-IN')} orders in this range were loaded.
+                Narrow the date range for a complete export.
+              </p>
+            )}
+
+            <div className="mt-4 border border-[#1C1C1C] rounded overflow-x-auto">
+              <table className="w-full text-xs min-w-[780px]">
+                <thead className="bg-[#141414] text-[#A1A1A1]">
+                  <tr>
+                    <th className="text-left p-2.5">Order</th>
+                    <th className="text-left p-2.5">Date</th>
+                    <th className="text-left p-2.5">Customer</th>
+                    <th className="text-center p-2.5">Items</th>
+                    <th className="text-right p-2.5">Subtotal</th>
+                    <th className="text-right p-2.5">Discount</th>
+                    <th className="text-right p-2.5">Delivery</th>
+                    <th className="text-right p-2.5">Total</th>
+                    <th className="text-center p-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {previewOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="p-8 text-center text-[#A1A1A1]">
+                        No orders placed in this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    previewOrders.map((order) => {
+                      const cancelled = ['cancelled', 'refunded'].includes(
+                        String(order.status || '').toLowerCase()
+                      )
+                      return (
+                        <tr
+                          key={order.orderCode || order.id}
+                          className={`border-t border-[#1C1C1C] ${cancelled ? 'opacity-50' : ''}`}
+                        >
+                          <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">
+                            {order.orderCode || order.id}
+                          </td>
+                          <td className="p-2.5 whitespace-nowrap">{formatDate(order.createdAt)}</td>
+                          <td className="p-2.5">
+                            {order.customerName}
+                            {(order.city || order.pinCode) && (
+                              <div className="text-[10px] text-[#A1A1A1]">
+                                {[order.city, order.pinCode].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            {(order.items ?? []).reduce((sum, item) => sum + Number(item.qty || 0), 0)}
+                          </td>
+                          <td className="p-2.5 text-right whitespace-nowrap">
+                            {formatINR(Number(order.subtotal || 0))}
+                          </td>
+                          <td className="p-2.5 text-right whitespace-nowrap">
+                            {Number(order.discount || 0) > 0 ? `− ${formatINR(Number(order.discount))}` : '—'}
+                          </td>
+                          <td className="p-2.5 text-right whitespace-nowrap">
+                            {formatINR(Number(order.delivery || 0))}
+                          </td>
+                          <td className="p-2.5 text-right whitespace-nowrap font-semibold">
+                            {formatINR(Number(order.total || 0))}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <span className={`px-2 py-0.5 text-[10px] rounded ${statusClass(order.status)}`}>
+                              {order.status}
+                            </span>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {report.orders.length > previewOrders.length && (
+              <p className="text-[10.5px] text-[#A1A1A1] mt-2">
+                Showing the latest {previewOrders.length} of {report.orders.length} orders. Export the report to get
+                every order in the selected period.
+              </p>
+            )}
+          </>
+        ) : null}
+      </section>
     </div>
   )
 }
